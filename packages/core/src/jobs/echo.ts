@@ -27,6 +27,7 @@ export const echoHandler: JobHandler = {
           delayMs: p.delay_ms ? Number(p.delay_ms) : 0,
           throws: p.crash ? 'scripted crash' : undefined,
           envelope: {
+            schema_version: '1', role: 'echo', job_id: job.id,
             outcome,
             refusal: outcome === 'refused' ? { code: 'ECHO_REFUSED', reason: 'scripted refusal' } : null,
             result: { echo: p.message ?? 'hello' },

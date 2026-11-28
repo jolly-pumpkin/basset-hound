@@ -74,7 +74,7 @@ describe('basset CLI', () => {
   });
 
   it('init creates the database', async () => {
-    const r = await cli('init');
+    const r = await cli('init', '--no-explore');
     expect(r.code).toBe(0);
     expect(r.out).toMatch(/migrations 1, 2/);
   });
@@ -155,4 +155,59 @@ describe('basset CLI', () => {
     expect(db.repos.settings.get('daemon_lock')).toBeNull();
     db.close();
   }, 40_000);
+
+  it('prompts render prints the prompt split into instructions and input, with its hash', async () => {
+    const r = await cli('prompts', 'render', 'explore');
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/# hash: [0-9a-f]{64}/);
+    expect(r.out).toContain('## AGENTS.md / CLAUDE.md / GEMINI.md');
+    expect(r.out).toContain('<job>{{job_json}}</job>');
+    expect(r.out).not.toMatch(/\{\{job_json\}\}<\/job>\s+#/);
+    const j = await cli('--json', 'prompts', 'render', 'crawl_ui', '--mode', 'visual');
+    expect(JSON.parse(j.out)).toMatchObject({ role: 'crawl_ui', hash: expect.any(String) });
+    expect((await cli('prompts', 'render', 'nope')).code).toBe(1);
+  });
+
+  it('doctor reports each check and fails on a failed check', async () => {
+    const r = await cli('--json', 'doctor');
+    const checks = JSON.parse(r.out) as { name: string; status: string }[];
+    expect(checks.find((c) => c.name === 'config')?.status).toBe('ok');
+    expect(checks.find((c) => c.name === 'plugin auth auth-form-login')?.status).toBe('ok');
+    expect(checks.find((c) => c.name === 'allowlist')?.status).toBe('ok');
+    expect(checks.some((c) => c.name === 'harness claude-code')).toBe(true);
+    expect(r.code).toBe(checks.some((c) => c.status === 'fail') ? 1 : 0);
+  }, 60_000);
+
+  it('harness test refuses unknown cases and runners', async () => {
+    expect((await cli('harness', 'test', 'claude-code', '--cases', 'H99')).err).toMatch(/Unknown case\(s\): H99/);
+    expect((await cli('harness', 'test', 'claude-code', '--runner', 'vm')).code).toBe(1);
+  });
+
+  it('map review walks routes and denylist proposals, and map list shows them', async () => {
+    const db = openDb(join(dir, 'basset.db'));
+    const { route } = db.repos.routes.upsert({ template: '/billing', source: 'explore', tasks: ['Change plan', 'Download invoice'] });
+    db.repos.routes.upsert({ template: '/help', source: 'seed' });
+    db.repos.denylist.propose({ kind: 'selector', pattern: 'a[href="/billing/cancel"]', source: 'explore:/billing:destructive' });
+    db.repos.denylist.propose({ kind: 'selector', pattern: 'button.export', source: 'explore:/reports:external_message' });
+    db.close();
+    const answers = ['s', 'p', '2', 'Update billing email', 'x', '', 'y', 'n'];   // '/' (from init) is skipped
+    let out = ''; let err = '';
+    Object.assign(process.env, ENV);
+    const code = await main(['--config', cfg, '--as', 'tester', 'map', 'review'], {
+      io: { out: (s) => { out += s + '\n'; }, err: (s) => { err += s + '\n'; } },
+      prompt: async () => answers.shift() ?? 'q',
+    });
+    expect(code, err).toBe(0);
+    expect(out).toMatch(/reviewed 2 route\(s\); 1 denylist entry activated, 1 rejected/);
+    const db2 = openDb(join(dir, 'basset.db'));
+    const billing = db2.repos.routes.get(route.id)!;
+    expect(billing.status).toBe('pinned');
+    expect(JSON.parse(billing.tasks)).toEqual(['Change plan', 'Update billing email']);
+    expect(billing.reviewed_at).not.toBeNull();
+    expect(db2.repos.routes.byTemplate('/help')!.status).toBe('excluded');
+    expect(db2.repos.denylist.list({ status: 'active' }).map((d) => d.pattern)).toEqual(['a[href="/billing/cancel"]']);
+    db2.close();
+    const list = await cli('--json', 'map', 'list', '--status', 'pinned');
+    expect(JSON.parse(list.out).map((r: { path_template: string }) => r.path_template)).toContain('/billing');
+  });
 });

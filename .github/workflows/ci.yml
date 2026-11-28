@@ -59,6 +59,52 @@ jobs:
       - run: bun run test
         working-directory: fixtures/demo-app
 
+  browser:
+    name: signal collectors, probes, discovery, crawl.ui (demo app)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: bunx playwright install --with-deps chromium
+        working-directory: fixtures/demo-app
+      - name: build and start the demo app
+        working-directory: fixtures/demo-app
+        run: |
+          bun run build
+          (DEMO_TEST_ENDPOINTS=1 bun run start > /tmp/demo.log 2>&1 &)
+          for i in $(seq 1 60); do curl -sf http://localhost:3100/login > /dev/null && break; sleep 1; done
+      - run: bun run test:browser
+        env:
+          BASSET_DEMO_URL: http://localhost:3100
+          BASSET_LOG_LEVEL: warn
+      - if: failure()
+        run: tail -100 /tmp/demo.log
+
+  sandbox:
+    name: sandbox egress (Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: build sandbox images
+        working-directory: docker
+        run: |
+          docker build -t basset/egress-proxy -f egress-proxy.Dockerfile .
+          docker build -t basset/crawl -f crawl.Dockerfile .
+      - name: curl from inside a role container reaches only allowed hosts
+        run: bun test packages/harness/test/sandbox.docker.test.ts
+        env:
+          BASSET_DOCKER_TESTS: '1'
+
   hygiene:
     name: secrets and public-repo hygiene
     runs-on: ubuntu-latest

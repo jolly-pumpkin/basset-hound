@@ -8,7 +8,13 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@basset/plugin-api": "workspace:*"
+    "@basset/plugin-api": "workspace:*",
+    "playwright": "1.65.1",
+    "@axe-core/playwright": "4.14.1"
   },
-  "private": false
+  "private": false,
+  "devDependencies": {
+    "@basset/plugins-oss": "workspace:*",
+    "yaml": "2.9.1"
+  }
 }

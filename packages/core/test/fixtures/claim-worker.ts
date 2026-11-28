@@ -1,6 +1,7 @@
 // Subprocess for the concurrency test: claims up to N jobs, completes each, prints ids as JSON.
-// Usage: <runtime> claim-worker.ts <db> <worker-id> <max-claims> [hold]
+// Usage: <runtime> claim-worker.ts <db> <worker-id> <max-claims> [hold | <startAt epoch ms>]
 // With `hold`, claims one job and then blocks forever (the test SIGKILLs it).
+// With a start time, waits until then so every worker begins claiming at the same moment.
 import { Db } from '../../src/db/index.ts';
 import { Queue } from '../../src/queue.ts';
 
@@ -13,6 +14,8 @@ if (mode === 'hold') {
   process.stdout.write(JSON.stringify({ claimed: job?.id ?? null }) + '\n');
   setInterval(() => {}, 1 << 30);
 } else {
+  const startAt = mode ? Number(mode) : 0;
+  while (Date.now() < startAt) await new Promise((r) => setTimeout(r, 10));
   const max = Number(maxArg);
   const ids: string[] = [];
   let misses = 0;

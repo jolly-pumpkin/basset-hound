@@ -13,6 +13,12 @@ export interface FakeStep {
   throws?: string;
 }
 
+/** A minimal valid envelope for a job: outcome 'done', no result. */
+export function doneEnvelope(spec: Pick<JobSpec, 'role' | 'jobId'>, result: unknown = null): ResultEnvelope<unknown> {
+  return { schema_version: '1', role: spec.role, job_id: spec.jobId, outcome: 'done', refusal: null, result,
+    notes_for_humans: null };
+}
+
 export type FakeScript = FakeStep[] | ((spec: JobSpec) => FakeStep);
 
 function sleep(ms: number, signal: AbortSignal): Promise<boolean> {
@@ -41,9 +47,7 @@ export class FakeHarness implements HarnessAdapter {
     this.calls.push(spec);
     const step: FakeStep = typeof this.#script === 'function'
       ? this.#script(spec)
-      : this.#script.shift() ?? {
-        envelope: { outcome: 'done', refusal: null, result: null, notes_for_humans: null },
-      };
+      : this.#script.shift() ?? { envelope: doneEnvelope(spec) };
     const started = Date.now();
     if (step.delayMs && !(await sleep(step.delayMs, signal))) {
       return { envelope: null, rawFinalMessage: '', transcriptPath: '', exit: 'timeout',

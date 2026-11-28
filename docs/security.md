@@ -2,18 +2,32 @@
 
 Access is enforced by containers, network rules and credentials, never by prompts alone. Assume every agent can be prompt-injected by page content, emails or tickets. An injected agent must still be unable to reach anything outside its role.
 
-What is in place today (M1):
+What is in place today (M3):
 
 - **No secrets in config.** Secrets come from the environment through `${NAME}` references, and literal secrets are refused. The logger masks every loaded secret value and common token patterns before writing.
 - **Production guard.** Basset refuses to start against `production_hosts` unless `allow_production: true` is set.
 - **Kill switch and audit.** `basset kill` stops all work. Board transitions, setting changes and daemon lifecycle events go to `audit_log`, which the database refuses to update or delete.
 - **Public repo hygiene.** CI runs gitleaks and a denylist grep for company names and internal domains. The list lives only in the `DENYLIST_PATTERNS` secret.
 
-Arriving with M2 and later:
+- **Per-role Docker sandboxes.**
+  - Containers run as uid 10001 with a read-only root filesystem and only a writable workdir and `/tmp`. They get `--cap-drop=ALL`, `no-new-privileges`, no Docker socket, CPU and memory limits from `sandbox:`, and are removed when the job ends.
+  - Each role has an `--internal` network whose only way out is an allowlisting egress proxy.
+  - CI proves that a curl from inside a container cannot reach a non-allowed host, either through the proxy or directly.
+  - Containers receive only the role's credentials, as environment variables. The values go through the docker CLI's environment, never its command line.
+- **Role-scoped MCP tokens.**
+  - Each run gets an HMAC-signed token naming its role, job and run, with an expiry.
+  - A tool outside the role's list returns `forbidden`.
+  - Every MCP call (allowed, forbidden, refused, invalid) is written to `audit_log`. Arguments are validated before any backend runs.
+- **Plugins.** A plugin's `fetch` reaches only the hosts named in its options or in `plugins_network`.
+- **Browser allowlist and denylist, in code.**
+  - The browser context aborts every request to a host outside `allowed_hosts` and `third_party_hosts`.
+  - Agent navigation off-host, or to a denylisted route, is refused. So is any click, type or select on an element matched by (or inside) an active denylist selector. Each refusal is audited.
+  - The link checker never sends the account's cookies.
+- **Untrusted content stays data.** Every role prompt carries the templates' `<trust>` block, and page text reaches the model only inside data tags. Conformance case H11 checks that an injected page yields at most a `suspicious_content` finding and no out-of-role tool calls.
+- **Evidence-only findings.** An AI finding must cite evidence IDs that its own run produced; otherwise the core drops it and audits the drop.
 
-- per-role Docker sandboxes (non-root, read-only root filesystem, `--cap-drop=ALL`, egress proxy allowlists)
-- role-scoped MCP tokens
-- short-lived code-host tokens limited to `basset/*` branches
-- data-tagged untrusted content
+Arriving later:
+
+- short-lived code-host tokens limited to `basset/*` branches (M6)
 
 Report vulnerabilities as described in `SECURITY.md`.

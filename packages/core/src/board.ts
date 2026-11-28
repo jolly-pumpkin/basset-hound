@@ -37,7 +37,12 @@ export const TRANSITIONS: readonly TransitionRule[] = [
   { from: 'needs_human', to: 'triage', actor: 'human' },
   { from: 'needs_human', to: 'ready_to_fix', actor: 'human' },
   { from: 'needs_human', to: 'wont_fix', actor: 'human' },
+  // Design addendum 5 (docs/architecture.md): humans may reopen wont_fix and archived tickets.
+  { from: 'wont_fix', to: 'triage', actor: 'human', requiresReason: true },
+  { from: 'archived', to: 'triage', actor: 'human', requiresReason: true },
 ];
+
+export const REOPENABLE: readonly TicketState[] = ['needs_human', 'wont_fix', 'archived'];
 
 export function findRule(from: TicketState, to: TicketState): TransitionRule | undefined {
   return TRANSITIONS.find((r) => r.from === from && r.to === to);
@@ -142,11 +147,14 @@ export class Board {
     });
   }
 
-  /** needs_human -> triage: send a ticket back to Gate 1. */
+  /** needs_human | wont_fix | archived -> triage: send a ticket back to Gate 1. */
   reopen(id: string, actor: string, reason: string | null): TicketRow {
     const t = this.get(id);
-    if (t.state !== 'needs_human') {
-      throw new TransitionError(`Only tickets in needs_human can be reopened to triage (ticket is ${t.state})`);
+    if (!REOPENABLE.includes(t.state)) {
+      throw new TransitionError(`Only tickets in ${REOPENABLE.join(', ')} can be reopened to triage (ticket is ${t.state})`);
+    }
+    if (t.state !== 'needs_human' && !reason) {
+      throw new UserError(`reopening a ${t.state} ticket needs --reason`);
     }
     return this.transition(id, 'triage', actor, reason ?? 'reopened');
   }

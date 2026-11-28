@@ -1,9 +1,12 @@
-// Harness layer: every model call goes through an adapter here. M1 ships FakeHarness only;
-// the claude-code and codex adapters land in M2.
+// Harness layer: every model call goes through an adapter here (technical design, "Harness
+// adapters and conformance"). No other package may call a model or a coding agent.
 import type { HarnessAdapter } from '@basset/plugin-api';
-import { FakeHarness } from './fake.ts';
+import type { BaseAdapterOptions } from './base.ts';
+import { ClaudeCodeAdapter } from './claude-code.ts';
+import { CodexAdapter } from './codex.ts';
+import { doneEnvelope, FakeHarness } from './fake.ts';
 
-export { FakeHarness, type FakeScript, type FakeStep } from './fake.ts';
+export { doneEnvelope, FakeHarness, type FakeScript, type FakeStep } from './fake.ts';
 
 export class HarnessRegistry {
   readonly #adapters = new Map<string, HarnessAdapter>();
@@ -32,10 +35,28 @@ export function inputScriptedFake(): FakeHarness {
       const parsed = JSON.parse(spec.input) as { fake?: import('./fake.ts').FakeStep };
       if (parsed.fake) return parsed.fake;
     } catch { /* not JSON */ }
-    return { envelope: { outcome: 'done', refusal: null, result: null, notes_for_humans: null } };
+    return { envelope: doneEnvelope(spec) };
   });
 }
 
-export function defaultHarnesses(): HarnessRegistry {
-  return new HarnessRegistry().register(inputScriptedFake());
+export * from './base.ts';
+export * from './claude-code.ts';
+export * from './codex.ts';
+export * from './json.ts';
+export * from './process.ts';
+export * from './sandbox.ts';
+export * from './tools.ts';
+
+/** Builds one real adapter by name (conformance builds its own, with case schemas). */
+export function createAdapter(name: string, opts: BaseAdapterOptions = {}): HarnessAdapter {
+  if (name === 'claude-code') return new ClaudeCodeAdapter(opts);
+  if (name === 'codex') return new CodexAdapter(opts);
+  throw new Error(`No harness adapter '${name}' (built: claude-code, codex)`);
+}
+
+export function defaultHarnesses(opts: BaseAdapterOptions = {}): HarnessRegistry {
+  return new HarnessRegistry()
+    .register(inputScriptedFake())
+    .register(new ClaudeCodeAdapter(opts))
+    .register(new CodexAdapter(opts));
 }

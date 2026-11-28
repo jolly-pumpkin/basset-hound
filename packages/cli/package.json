@@ -10,7 +10,9 @@
   "dependencies": {
     "@basset/core": "workspace:*",
     "@basset/plugin-api": "workspace:*",
-    "commander": "15.1.0"
+    "commander": "15.1.0",
+    "@basset/conformance": "workspace:*",
+    "@basset/prompts": "workspace:*"
   },
   "bin": {
     "basset": "./src/bin.ts"

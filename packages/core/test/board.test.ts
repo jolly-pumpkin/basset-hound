@@ -3,7 +3,8 @@ import { TICKET_STATES, type TicketState } from '@basset/plugin-api';
 import { Board, findRule, TRANSITIONS, TransitionError } from '../src/index.ts';
 import { seedFinding, testContext } from './helpers.ts';
 
-// The table from the technical design, restated independently of board.ts.
+// The table from the technical design plus addendum 5 (reopen wont_fix/archived),
+// restated independently of board.ts.
 const DESIGN: Record<TicketState, { to: TicketState[]; by: 'job' | 'human' }> = {
   new: { to: ['triage', 'archived', 'needs_human'], by: 'job' },
   triage: { to: ['ready_to_fix', 'wont_fix', 'archived'], by: 'human' },
@@ -13,8 +14,8 @@ const DESIGN: Record<TicketState, { to: TicketState[]; by: 'job' | 'human' }> = 
   in_review: { to: ['fixing', 'merged', 'needs_human'], by: 'job' },
   needs_human: { to: ['triage', 'ready_to_fix', 'wont_fix'], by: 'human' },
   merged: { to: [], by: 'job' },
-  archived: { to: [], by: 'job' },
-  wont_fix: { to: [], by: 'job' },
+  archived: { to: ['triage'], by: 'human' },
+  wont_fix: { to: ['triage'], by: 'human' },
 };
 
 describe('ticket state machine', () => {
@@ -93,10 +94,15 @@ describe('ticket state machine', () => {
     expect(ctx.db.repos.tickets.verdicts(fixing)).toHaveLength(0);
   });
 
-  it('reopen moves needs_human back to triage only', () => {
-    const id = ticketIn('needs_human');
-    expect(board.reopen(id, 'human:alice', null).state).toBe('triage');
-    expect(() => board.reopen(ticketIn('wont_fix'), 'human:alice', null)).toThrow(TransitionError);
-    expect(findRule('wont_fix', 'triage')).toBeUndefined();
+  it('reopen moves needs_human, wont_fix and archived back to triage', () => {
+    expect(board.reopen(ticketIn('needs_human'), 'human:alice', null).state).toBe('triage');
+    for (const s of ['wont_fix', 'archived'] as const) {
+      const id = ticketIn(s);
+      expect(() => board.reopen(id, 'human:alice', null)).toThrow(/needs --reason/);
+      expect(() => board.reopen(id, 'job:x', 'r')).toThrow(TransitionError);
+      expect(board.reopen(id, 'human:alice', 'customer reported it again').state).toBe('triage');
+    }
+    expect(() => board.reopen(ticketIn('merged'), 'human:alice', 'r')).toThrow(TransitionError);
+    expect(findRule('merged', 'triage')).toBeUndefined();
   });
 });

@@ -49,6 +49,8 @@ const crawl = obj({
     .default([{ id: 'app', routes: ['/**'], runs_per_day: 2 }]),
   modes: z.array(z.enum(CRAWL_MODES)).default([...CRAWL_MODES]),
   steps_per_run: z.number().int().positive().default(40),
+  // Fills {{perf.slow_ms}} in the crawl_ui functional mode block (design addendum 7).
+  slow_ms: z.number().int().positive().default(7000),
   viewports: z.array(obj({ w: z.number().int().positive(), h: z.number().int().positive() }))
     .default([{ w: 1280, h: 800 }, { w: 375, h: 812 }]),
   replays: z.number().int().nonnegative().default(3),

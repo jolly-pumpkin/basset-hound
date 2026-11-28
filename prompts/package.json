@@ -1,0 +1,14 @@
+{
+  "name": "@basset/prompts",
+  "version": "0.0.0",
+  "description": "Role prompt templates and Zod result schemas",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "private": false
+}

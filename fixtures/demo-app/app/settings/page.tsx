@@ -12,6 +12,7 @@ export default async function Settings() {
         <li><a href="/settings/notifications">Notifications</a></li>
         <li><a href="/settings/account">Account emails</a></li>
         <li><a href="/settings/phone">Phone</a></li>
+        <li><a href="/settings/address">Billing address</a></li>
       </ul>
       <h2>Display name</h2>
       <DisplayNameForm />

@@ -29,6 +29,8 @@ export interface PluginContext {
   /** key-value store namespaced to the plugin (backed by settings). */
   kv: PluginKv;
   deployment: string;
+  /** Directory of basset.yaml; relative paths in plugin options resolve against it. */
+  baseDir: string;
 }
 
 export interface KindMap {

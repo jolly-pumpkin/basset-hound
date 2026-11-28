@@ -4,5 +4,18 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "description": "Harness (H1-H11) and plugin conformance suites; cases land in M2"
+  "description": "Harness (H1-H11) and plugin conformance suites",
+  "exports": {
+    ".": "./harness/index.ts"
+  },
+  "dependencies": {
+    "@basset/core": "workspace:*",
+    "@basset/harness": "workspace:*",
+    "@basset/plugin-api": "workspace:*",
+    "@basset/prompts": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2"
+  }
 }

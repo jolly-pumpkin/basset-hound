@@ -89,6 +89,10 @@ export function loadConfig(path: string, env: Record<string, string | undefined>
   const dir = dirname(abs);
   const rel = (p: string) => (isAbsolute(p) ? p : resolve(dir, p));
   config.db = rel(config.db);
+  const pc = config.product_context;
+  for (const k of ['what_good_looks_like', 'known_quirks', 'needs_design_call'] as const) {
+    if (pc[k]) pc[k] = rel(pc[k]!);
+  }
   return { config, path: abs, dir, secrets };
 }
 

@@ -6,6 +6,7 @@ import type { BassetConfig } from '../config/schema.ts';
 import type { Controls } from '../control.ts';
 import type { Db, JobRow } from '../db/index.ts';
 import type { Logger } from '../log.ts';
+import type { McpHub } from '../mcp.ts';
 import type { Queue } from '../queue.ts';
 
 /** Shared services every handler, worker and command receives. */
@@ -18,6 +19,10 @@ export interface CoreContext {
   harnesses: HarnessRegistry;
   log: Logger;
   clock: Clock;
+  /** Basset's MCP server (started on first use). Absent in contexts that run no agents. */
+  mcp?: McpHub;
+  /** Directory of basset.yaml (relative plugin paths and options resolve against it). */
+  baseDir?: string;
 }
 
 export interface JobContext extends CoreContext {

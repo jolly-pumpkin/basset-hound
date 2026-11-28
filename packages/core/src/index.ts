@@ -1,4 +1,8 @@
-import { defaultHarnesses, type HarnessRegistry } from '@basset/harness';
+import { DockerSandbox, defaultHarnesses, egressFor, LocalRunner, type HarnessRegistry, type ProcessRunner } from '@basset/harness';
+import type { Role } from '@basset/plugin-api';
+import { join } from 'node:path';
+import { dataDir } from './agent.ts';
+import { McpHub } from './mcp.ts';
 import { Board } from './board.ts';
 import { systemClock, type Clock } from './clock.ts';
 import type { BassetConfig } from './config/schema.ts';
@@ -22,6 +26,18 @@ export * from './jobs/hooks.ts';
 export * from './jobs/registry.ts';
 export * from './jobs/types.ts';
 export * from './log.ts';
+export * from './plugins.ts';
+export * from './prompts.ts';
+export * from './fingerprint.ts';
+export * from './routes.ts';
+export * from './browser.ts';
+export * from './discovery.ts';
+export * from './jobs/crawl-ui.ts';
+export * from './jobs/map-explore.ts';
+export * from './jobs/probe-timing.ts';
+export * from './doctor.ts';
+export * from './agent.ts';
+export * from './mcp.ts';
 export * from './queue.ts';
 export * from './runtime.ts';
 export * from './scheduler.ts';
@@ -33,17 +49,54 @@ export interface ContextOptions {
   log?: Logger;
   clock?: Clock;
   secrets?: string[];
+  /**
+   * Where harness CLIs run: 'docker' (per-role sandboxes, the default for real jobs) or 'local'
+   * (directly on this machine; development and `basset harness test --runner local` only).
+   */
+  runner?: 'docker' | 'local';
+  mcp?: McpHub;
+  baseDir?: string;
+}
+
+/** Harness registry whose adapters run in per-role Docker sandboxes (or locally). */
+export function harnessesFor(config: BassetConfig, mcp: McpHub, runner: 'docker' | 'local' = 'docker'): HarnessRegistry {
+  const transcriptDir = join(dataDir(config), 'transcripts');
+  const local = new LocalRunner();
+  const byHarness = new Map<string, ProcessRunner>();
+  const runnerFor = (harness: string): ProcessRunner => {
+    if (runner === 'local') return local;
+    let r = byHarness.get(harness);
+    if (!r) {
+      r = new DockerSandbox({
+        imagePrefix: config.sandbox.image_prefix, cpus: config.sandbox.cpus, memoryMb: config.sandbox.memory_mb,
+        egress: async (role) => egressFor(role as Role, { harness, mcpHost: await mcp.publicHostPort() }),
+      });
+      byHarness.set(harness, r);
+    }
+    return r;
+  };
+  const reg = defaultHarnesses({ transcriptDir });
+  const real = defaultHarnesses({ transcriptDir, runner: runnerFor('claude-code') });
+  reg.register(real.get('claude-code'));
+  reg.register(defaultHarnesses({ transcriptDir, runner: runnerFor('codex') }).get('codex'));
+  return reg;
 }
 
 export function createContext(config: BassetConfig, opts: ContextOptions = {}): CoreContext {
   const db = opts.db ?? openDb(config.db);
+  const runner = opts.runner ?? 'docker';
+  const mcp = opts.mcp ?? new McpHub(db, runner === 'docker'
+    ? { resolveHost: () => new DockerSandbox().hostGateway(), publicHost: 'host.docker.internal' }
+    : { host: '127.0.0.1' });
   return {
+    mcp,
+    baseDir: opts.baseDir ?? process.cwd(),
     db,
     queue: new Queue(db),
     board: new Board(db),
     controls: new Controls(db),
     config,
-    harnesses: opts.harnesses ?? defaultHarnesses(),
+    harnesses: opts.harnesses ?? harnessesFor(config, mcp, runner),
     log: opts.log ?? createLogger({ secrets: opts.secrets, base: { deployment: config.name } }),
     clock: opts.clock ?? systemClock,
   };

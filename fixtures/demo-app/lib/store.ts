@@ -5,8 +5,12 @@ export interface Outbound {
   template: string; text: string; html: string | null; headers: Record<string, string>; at: string;
 }
 
+export interface Address { street: string; city: string }
+
 interface Store {
   displayName: Map<string, string>;
+  address: Map<string, Address>;
+  supportRequests: { id: string; userId: string; subject: string; at: string }[];
   bio: Map<string, string>;
   timezone: Map<string, string>;
   invites: Invite[];
@@ -20,7 +24,7 @@ const g = globalThis as unknown as { __demoStore?: Store };
 
 export function store(): Store {
   g.__demoStore ??= {
-    displayName: new Map(), bio: new Map(), timezone: new Map(), invites: [], unsubscribed: new Set(),
+    displayName: new Map(), address: new Map(), supportRequests: [], bio: new Map(), timezone: new Map(), invites: [], unsubscribed: new Set(),
     resetTokens: new Map(), outbox: [], seq: 0,
   };
   return g.__demoStore;

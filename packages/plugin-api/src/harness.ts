@@ -8,6 +8,8 @@ export interface McpServerConfig {
   url?: string;                    // streamable HTTP endpoint
   command?: string; args?: string[];
   env?: Record<string, string>;
+  /** HTTP headers for `url` servers; Basset's server takes `Authorization: Bearer <role token>`. */
+  headers?: Record<string, string>;
 }
 
 export interface JobSpec {

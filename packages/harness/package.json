@@ -8,7 +8,9 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@basset/plugin-api": "workspace:*"
+    "@basset/plugin-api": "workspace:*",
+    "@basset/prompts": "workspace:*",
+    "zod": "4.6.7"
   },
   "private": false
 }

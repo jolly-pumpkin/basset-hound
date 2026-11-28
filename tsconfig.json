@@ -1,5 +1,15 @@
 {
   "extends": "./tsconfig.base.json",
-  "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts", "conformance/**/*.ts", "scripts/**/*.ts", "*.config.ts"],
-  "exclude": ["**/node_modules", "conformance/fixtures/lint/**"]
+  "include": [
+    "packages/*/src/**/*.ts",
+    "packages/*/test/**/*.ts",
+    "conformance/**/*.ts",
+    "scripts/**/*.ts",
+    "*.config.ts",
+    "prompts/**/*.ts"
+  ],
+  "exclude": [
+    "**/node_modules",
+    "conformance/fixtures/lint/**"
+  ]
 }

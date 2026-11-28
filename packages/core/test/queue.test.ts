@@ -94,7 +94,9 @@ describe('queue', () => {
     ctx.db.tx(() => {
       for (let i = 0; i < N * W; i++) ctx.queue.enqueue({ kind: 'echo', subject: String(i), createdBy: 'test' });
     });
-    const outputs = await Promise.all(Array.from({ length: W }, (_, i) => runWorker([ctx.db.path, `w${i}`, String(N * W)])));
+    // Start barrier: process start-up skew must not let one worker drain the queue before the others begin.
+    const startAt = String(Date.now() + 3000);
+    const outputs = await Promise.all(Array.from({ length: W }, (_, i) => runWorker([ctx.db.path, `w${i}`, String(N * W), startAt])));
     const lists = outputs.map((o) => JSON.parse(o) as string[]);
     const all = lists.flat();
     expect(all).toHaveLength(N * W);

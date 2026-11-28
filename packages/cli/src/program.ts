@@ -3,10 +3,13 @@
 import { userInfo } from 'node:os';
 import { Command, CommanderError } from 'commander';
 import {
-  assertSafeTarget, BassetError, configJsonSchema, createContext, CRAWL_MODES, defaultRegistry, JobFailedError,
-  loadConfig, PausedError, startDaemon, tick, UserError, WorkerPool, type CoreContext, type JobRow,
-  type JobRegistry, type LoadedConfig,
+  assertSafeTarget, BassetError, configJsonSchema, createContext, CRAWL_MODES, defaultRegistry, deploymentSlots, discover, doctor, pluginsFor,
+  JobFailedError, loadConfig, PausedError, renderPrompt, startDaemon, tick, UserError, WorkerPool,
+  type CoreContext, type JobRow, type JobRegistry, type LoadedConfig,
 } from '@basset/core';
+import { ALL_CASES, reportMarkdown, runSuite, writeReport } from '@basset/conformance';
+import { readTemplate, readModeBlocks, slotsIn, type PromptRole } from '@basset/prompts';
+import { reviewMap, terminalPrompt } from './review.ts';
 
 export interface Io {
   out(s: string): void;
@@ -45,6 +48,8 @@ function table(rows: Record<string, unknown>[], cols: string[]): string {
 
 export interface ProgramDeps {
   io?: Io;
+  /** Answers interactive questions (tests); default reads the terminal. */
+  prompt?: (question: string) => Promise<string>;
   registry?: () => JobRegistry;
   /** Override context creation (tests). */
   context?: (loaded: LoadedConfig) => CoreContext;
@@ -66,30 +71,79 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
   const emit = (data: unknown, text: () => string) => io.out(g().json ? JSON.stringify(data, null, 2) : text());
   const registry = deps.registry ?? defaultRegistry;
 
-  const withContext = async <T>(fn: (ctx: CoreContext, loaded: LoadedConfig) => Promise<T> | T): Promise<T> => {
+  const withContext = async <T>(fn: (ctx: CoreContext, loaded: LoadedConfig) => Promise<T> | T,
+    opts: { runner?: 'docker' | 'local' } = {}): Promise<T> => {
     const loaded = loadConfig(g().config);
-    const ctx = deps.context ? deps.context(loaded) : createContext(loaded.config, { secrets: loaded.secrets });
+    const ctx = deps.context ? deps.context(loaded)
+      : createContext(loaded.config, { secrets: loaded.secrets, baseDir: loaded.dir, runner: opts.runner });
     try {
       return await fn(ctx, loaded);
     } finally {
+      await ctx.mcp?.close();
       ctx.db.close();
     }
   };
 
   program.command('init')
-    .description('Validate config, create basset.db, run migrations, print next steps')
-    .action(() => withContext((ctx, loaded) => {
-      assertSafeTarget(ctx.config);
-      const versions = ctx.db.appliedVersions();
-      emit({ config: loaded.path, db: ctx.db.path, migrations: versions }, () => [
-        `config   ${loaded.path} (valid)`,
-        `database ${ctx.db.path} (migrations ${versions.join(', ')})`,
-        '',
-        'Plugin health checks and discovery (sitemap, route sources, seeds, explore) arrive in M3.',
-        'Next steps:',
-        '  basset run echo --wait     check the queue and workers end to end',
-        '  basset daemon              run the scheduler and workers',
-      ].join('\n'));
+    .description('Validate config, create basset.db, run migrations, check plugins, run discovery, print next steps')
+    .option('--no-explore', 'skip the breadth-first crawl and explore calls (seeds, sitemap and route sources only)')
+    .option('--runner <r>', 'where the explore role runs: docker (default) or local', 'docker')
+    .action((opts: { explore: boolean; runner: string }) => {
+      if (opts.runner !== 'docker' && opts.runner !== 'local') throw new UserError('--runner must be docker or local');
+      return withContext(async (ctx, loaded) => {
+        assertSafeTarget(ctx.config);
+        const versions = ctx.db.appliedVersions();
+        const plugins = await pluginsFor(ctx);
+        const checks: { name: string; ok: boolean; detail: string }[] = [];
+        for (const [kind, ref] of [['auth', ctx.config.target.auth], ['evidence', ctx.config.evidence]] as const) {
+          try { await plugins.create(kind, ref.plugin, ref.options); checks.push({ name: `${kind} ${ref.plugin}`, ok: true, detail: 'ok' }); } catch (e) {
+            checks.push({ name: `${kind} ${ref.plugin}`, ok: false, detail: (e as Error).message });
+          }
+        }
+        const failed = checks.filter((c) => !c.ok);
+        if (failed.length) throw new UserError(`plugin checks failed: ${failed.map((c) => `${c.name}: ${c.detail}`).join('; ')}`);
+        const { job } = ctx.queue.enqueue({ kind: 'map.explore', dedupeKey: `init:${Date.now()}`, createdBy: `cli:${g().as ?? osUser()}`, maxAttempts: 1 });
+        ctx.db.run(`UPDATE jobs SET state = 'running', lease_owner = 'cli:init' WHERE id = :id`, { id: job.id });
+        let r;
+        try {
+          r = await discover(ctx, { job, signal: new AbortController().signal, noExplore: !opts.explore });
+          ctx.db.run(`UPDATE jobs SET state = 'done', lease_owner = NULL, finished_at = :at WHERE id = :id`, { id: job.id, at: new Date().toISOString() });
+        } catch (e) {
+          ctx.db.run(`UPDATE jobs SET state = 'failed', lease_owner = NULL, error = :err WHERE id = :id`, { id: job.id, err: (e as Error).message });
+          throw e;
+        }
+        const routes = ctx.db.repos.routes.list();
+        emit({ config: loaded.path, db: ctx.db.path, migrations: versions, plugins: checks, discovery: r, routes: routes.length }, () => [
+          `config   ${loaded.path} (valid)`,
+          `database ${ctx.db.path} (migrations ${versions.join(', ')})`,
+          ...checks.map((c) => `plugin   ${c.name}: ${c.detail}`),
+          ...r.notes.map((n) => `discovery ${n}`),
+          `routes   ${routes.length} (${r.added} added, ${r.updated} updated; ${r.explored} page(s) explored, ${r.pages} visited)`,
+          `denylist ${r.proposedDenylist} proposed control(s) waiting for review`,
+          '',
+          'Next steps:',
+          '  basset map review          confirm routes, proposed denylist entries and candidate tasks',
+          '  basset run crawl.ui --wait run one UI crawl',
+          '  basset daemon              run the scheduler and workers',
+        ].join('\n'));
+      }, { runner: opts.runner });
+    });
+
+  const map = program.command('map').description('The site map: routes, candidate tasks, denylist proposals');
+  map.command('list')
+    .description('List routes')
+    .option('--status <s>', 'pinned | active | discovered | gone | excluded')
+    .action((opts: { status?: string }) => withContext((ctx) => {
+      const rows = ctx.db.repos.routes.list(opts).map((r) => ({ ...r, tasks: (JSON.parse(r.tasks) as string[]).join('; ') }));
+      emit(rows, () => table(rows as never, ['path_template', 'status', 'source', 'title', 'last_visited_at', 'tasks']));
+    }));
+  map.command('review')
+    .description('Interactive review of routes, proposed denylist entries and candidate tasks; marks reviewed_at')
+    .option('--all', 'also show routes reviewed before')
+    .action((opts: { all?: boolean }) => withContext(async (ctx) => {
+      const ask = deps.prompt ?? terminalPrompt(io);
+      const r = await reviewMap(ctx, ask, io, { all: opts.all, actor: human() });
+      emit(r, () => `reviewed ${r.routes} route(s); ${r.activated} denylist entr${r.activated === 1 ? 'y' : 'ies'} activated, ${r.rejected} rejected`);
     }));
 
   const config = program.command('config').description('Config utilities');
@@ -246,6 +300,62 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
       emit({ cancelled: n }, () => `kill switch set; ${n} queued job(s) cancelled. Running jobs stop within one poll. ` +
         '`basset resume` clears it.');
     }));
+
+  program.command('doctor')
+    .description('Check config, db, plugins, harness CLIs, Docker, sinks and allowlists')
+    .action(() => withContext(async (ctx, loaded) => {
+      const checks = await doctor({ config: ctx.config, db: ctx.db, baseDir: loaded.dir, harnesses: ctx.harnesses });
+      emit(checks, () => table(checks as never, ['status', 'name', 'detail']));
+      const failed = checks.filter((c) => c.status === 'fail');
+      if (failed.length) throw new UserError(`${failed.length} check(s) failed: ${failed.map((c) => c.name).join(', ')}`);
+    }));
+
+  const prompts = program.command('prompts').description('Role prompt templates');
+  prompts.command('render <role>')
+    .description('Print a rendered prompt and its hash, for review (job slots stay as {{placeholders}})')
+    .option('--mode <m>', 'crawl_ui mode block to include')
+    .option('--slot <k=v>', 'fill a job slot (repeatable)', parseParam, {})
+    .action((role: string, opts: { mode?: string; slot: Record<string, unknown> }) => {
+      const loaded = loadConfig(g().config);
+      let template: string;
+      try { template = readTemplate(role as PromptRole); } catch { throw new UserError(`No prompt for role '${role}'`); }
+      const names = new Set(slotsIn(template));
+      if (role === 'crawl_ui') for (const b of Object.values(readModeBlocks())) for (const n of slotsIn(b)) names.add(n);
+      const fromDeployment = deploymentSlots(loaded.config);
+      const slots: Record<string, string> = {};
+      for (const n of names) if (!(n in fromDeployment)) slots[n] = `{{${n}}}`;
+      for (const [k, v] of Object.entries(opts.slot)) slots[k] = String(v);
+      const mode = role === 'crawl_ui' ? opts.mode ?? loaded.config.crawl.modes[0] : undefined;
+      const r = renderPrompt(loaded.config, role, slots, { mode });
+      emit(r, () => [`# role: ${r.role}${mode ? ` (mode ${mode})` : ''}`, `# template: ${r.templatePath}`, `# hash: ${r.hash}`, '',
+        '## AGENTS.md / CLAUDE.md / GEMINI.md', r.systemPrompt.trimEnd(), '', '## prompt (input)', r.input.trimEnd()].join('\n'));
+    });
+
+  const harness = program.command('harness').description('Harness adapters');
+  harness.command('test <name>')
+    .description('Run the harness conformance suite against one adapter')
+    .option('--report [dir]', 'write JSON and markdown reports (default ./conformance-reports)')
+    .option('--runner <r>', 'docker (per-role sandboxes) or local (this machine)', 'docker')
+    .option('--cases <ids>', 'comma-separated case ids (default: every built case)')
+    .option('--runs <n>', 'runs per case (default 3; a case passes at 2 of 3)', (v) => Number(v))
+    .option('--demo-url <url>', 'demo app base URL for H6, H7 and H11', 'http://localhost:3100')
+    .action(async (name: string, opts: { report?: string | true; runner: string; cases?: string; runs?: number; demoUrl: string }) => {
+      if (opts.runner !== 'docker' && opts.runner !== 'local') throw new UserError('--runner must be docker or local');
+      const pool = ALL_CASES;
+      const ids = opts.cases?.split(',').map((s) => s.trim().toUpperCase());
+      const cases = ids ? pool.filter((c) => ids.includes(c.id)) : [...pool];
+      if (ids && cases.length !== ids.length) {
+        throw new UserError(`Unknown case(s): ${ids.filter((i) => !pool.some((c) => c.id === i)).join(', ')} (built: ${pool.map((c) => c.id).join(', ')})`);
+      }
+      const r = await runSuite({ harness: name, runner: opts.runner, cases, runs: opts.runs, demoBaseUrl: opts.demoUrl,
+        log: (l) => io.err(l) });
+      if (opts.report) {
+        const files = writeReport(r, typeof opts.report === 'string' ? opts.report : './conformance-reports');
+        io.err(`report: ${files.md}`);
+      }
+      emit(r, () => reportMarkdown(r));
+      if (r.failed || r.blocked) throw new JobFailedError(`${name}: ${r.passed} passed, ${r.failed} failed, ${r.blocked} blocked`);
+    });
 
   return program;
 }
