@@ -6,6 +6,11 @@ export type Role = 'explore' | 'crawl_ui' | 'crawl_notify' | 'classify' | 'fix' 
 export type Outcome = 'done' | 'nothing_found' | 'refused' | 'failed' | 'timeout';
 
 export interface ResultEnvelope<R> {           // every role returns this
+  // schema_version, role and job_id come from the prompt templates doc's common envelope
+  // (design addendum 1 in docs/architecture.md); role uses the Role names above.
+  schema_version: '1';
+  role: Role;
+  job_id: string;
   outcome: Exclude<Outcome, 'timeout'>;
   refusal: { code: string; reason: string } | null;
   result: R | null;

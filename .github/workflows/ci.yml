@@ -59,6 +59,25 @@ jobs:
       - run: bun run test
         working-directory: fixtures/demo-app
 
+  sandbox:
+    name: sandbox egress (Docker)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: build sandbox images
+        working-directory: docker
+        run: |
+          docker build -t basset/egress-proxy -f egress-proxy.Dockerfile .
+          docker build -t basset/crawl -f crawl.Dockerfile .
+      - name: curl from inside a role container reaches only allowed hosts
+        run: bun test packages/harness/test/sandbox.docker.test.ts
+        env:
+          BASSET_DOCKER_TESTS: '1'
+
   hygiene:
     name: secrets and public-repo hygiene
     runs-on: ubuntu-latest

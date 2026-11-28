@@ -16,7 +16,9 @@
     "croner": "11.0.1",
     "pino": "10.4.0",
     "yaml": "2.9.1",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "@basset/prompts": "workspace:*",
+    "@basset/plugins-oss": "workspace:*"
   },
   "private": false
 }

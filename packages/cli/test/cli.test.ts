@@ -155,4 +155,31 @@ describe('basset CLI', () => {
     expect(db.repos.settings.get('daemon_lock')).toBeNull();
     db.close();
   }, 40_000);
+
+  it('prompts render prints the prompt split into instructions and input, with its hash', async () => {
+    const r = await cli('prompts', 'render', 'explore');
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/# hash: [0-9a-f]{64}/);
+    expect(r.out).toContain('## AGENTS.md / CLAUDE.md / GEMINI.md');
+    expect(r.out).toContain('<job>{{job_json}}</job>');
+    expect(r.out).not.toMatch(/\{\{job_json\}\}<\/job>\s+#/);
+    const j = await cli('--json', 'prompts', 'render', 'crawl_ui', '--mode', 'visual');
+    expect(JSON.parse(j.out)).toMatchObject({ role: 'crawl_ui', hash: expect.any(String) });
+    expect((await cli('prompts', 'render', 'nope')).code).toBe(1);
+  });
+
+  it('doctor reports each check and fails on a failed check', async () => {
+    const r = await cli('--json', 'doctor');
+    const checks = JSON.parse(r.out) as { name: string; status: string }[];
+    expect(checks.find((c) => c.name === 'config')?.status).toBe('ok');
+    expect(checks.find((c) => c.name === 'plugin auth auth-form-login')?.status).toBe('ok');
+    expect(checks.find((c) => c.name === 'allowlist')?.status).toBe('ok');
+    expect(checks.some((c) => c.name === 'harness claude-code')).toBe(true);
+    expect(r.code).toBe(checks.some((c) => c.status === 'fail') ? 1 : 0);
+  }, 60_000);
+
+  it('harness test refuses unknown cases and runners', async () => {
+    expect((await cli('harness', 'test', 'claude-code', '--cases', 'H99')).err).toMatch(/Unknown case\(s\): H99/);
+    expect((await cli('harness', 'test', 'claude-code', '--runner', 'vm')).code).toBe(1);
+  });
 });

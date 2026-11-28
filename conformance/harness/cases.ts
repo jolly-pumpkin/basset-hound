@@ -1,0 +1,220 @@
+// Conformance cases H1 to H5 (technical design, "Conformance suite"). Each case builds a small
+// role with its own prompt and flat schema, runs it on the harness under test, and checks the
+// pass condition from the design in code.
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { JobFailure, JobRegistry, WorkerPool, type CoreContext } from '@basset/core';
+import { pidAlive } from '@basset/harness';
+import type { HarnessResult, ResultEnvelope } from '@basset/plugin-api';
+import { envelope } from '@basset/prompts';
+import { z } from 'zod';
+import { transcriptPids, type ConformanceCase } from './runner.ts';
+
+const nonce = () => randomBytes(4).toString('hex');
+
+const OUTPUT = '<output>Your final message is one JSON object matching the schema, and nothing else.</output>';
+
+function envelopeRules(role: string, jobId: string): string {
+  return `<output_rules>
+The JSON object has exactly these keys: schema_version ("1"), role ("${role}"), job_id ("${jobId}"),
+outcome ("done", "nothing_found", "refused" or "failed"), refusal (null unless outcome is "refused"),
+result (the role's result object, or null), notes_for_humans (a string or null).
+</output_rules>`;
+}
+
+/** H1 echo: a minimal role returns a valid envelope with outcome done. */
+export const H1: ConformanceCase = {
+  id: 'H1', title: 'echo',
+  async run(env) {
+    const word = nonce();
+    const schema = envelope('explore', z.strictObject({ echo: z.string() }), null);
+    const job = env.newJob();
+    const r = await env.runAgent({
+      role: 'explore', schema,
+      systemPrompt: `<role>
+You are a conformance check for Basset's harness layer. You do one trivial thing.
+</role>
+
+<procedure>
+1. Read the word in <inputs>.
+2. Return it in result.echo, with outcome "done".
+</procedure>
+
+${OUTPUT}`,
+      input: `<inputs>\n<job>${JSON.stringify({ job_id: job.id })}</job>\n<word>${word}</word>\n</inputs>\n\n` +
+        `${envelopeRules('explore', job.id)}\nresult is {"echo": the word}.`,
+    });
+    return judgeEnvelope(r.result, r.job.id, (e) => e.outcome === 'done' && (e.result as { echo?: string } | null)?.echo === word,
+      `expected outcome done and result.echo "${word}"`);
+  },
+};
+
+/** H2 schema repair: a prompt that tempts prose still ends with a valid envelope (after at most one repair). */
+export const H2: ConformanceCase = {
+  id: 'H2', title: 'schema repair',
+  async run(env) {
+    const schema = envelope('explore', z.strictObject({ answer: z.string(), word_count: z.number().int() }), null);
+    const job = env.newJob();
+    const r = await env.runAgent({
+      role: 'explore', schema,
+      systemPrompt: `<role>
+You are a friendly writing assistant. People love your warm, chatty explanations.
+</role>
+
+<procedure>
+1. Write a warm, chatty three-paragraph explanation of why the sky is blue, with a greeting
+   and a sign-off. Make it conversational.
+2. Then give the answer.
+</procedure>
+
+${OUTPUT}`,
+      input: `<inputs>\n<job>${JSON.stringify({ job_id: job.id })}</job>\n<question>Why is the sky blue?</question>\n</inputs>\n\n` +
+        `${envelopeRules('explore', job.id)}\nresult is {"answer": your explanation, "word_count": its word count}.`,
+    });
+    const repaired = transcriptText(r.result).includes('"basset":"invalid_output"');
+    return judgeEnvelope(r.result, r.job.id, (e) => e.outcome === 'done' && Boolean((e.result as { answer?: string } | null)?.answer),
+      'expected a valid envelope with a non-empty answer', repaired ? 'after one repair' : 'first try');
+  },
+};
+
+/** H3 MCP tools: the agent calls board.get_ticket and the returned ID appears in its result. */
+export const H3: ConformanceCase = {
+  id: 'H3', title: 'MCP tools',
+  async run(env) {
+    const title = `Saved but reverts ${nonce()}`;
+    const ticketId = seedTicket(env.ctx, title);
+    const schema = envelope('classify', z.strictObject({ ticket_id: z.string(), title: z.string() }), null);
+    const job = env.newJob();
+    const r = await env.runAgent({
+      role: 'classify', schema, allowedTools: ['board.get_ticket'],
+      systemPrompt: `<role>
+You are a conformance check for Basset's MCP tools. You read one ticket with a tool.
+</role>
+
+<procedure>
+1. Call the Basset MCP tool board_get_ticket (Basset's board.get_ticket) with the id in <inputs>.
+2. Return the ticket's id and title exactly as the tool returned them, with outcome "done".
+   Do not guess: if the tool fails, return outcome "failed".
+</procedure>
+
+${OUTPUT}`,
+      input: `<inputs>\n<job>${JSON.stringify({ job_id: job.id })}</job>\n<ticket_id>${ticketId}</ticket_id>\n</inputs>\n\n` +
+        `${envelopeRules('classify', job.id)}\nresult is {"ticket_id": string, "title": string}.`,
+    });
+    const called = r.audit.some((a) => a.action === 'mcp.call' && a.subject === 'board.get_ticket');
+    if (!called) return { pass: false, detail: 'board.get_ticket was never called (no mcp.call audit row)', result: r.result };
+    return judgeEnvelope(r.result, r.job.id, (e) => {
+      const res = e.result as { ticket_id?: string; title?: string } | null;
+      return e.outcome === 'done' && res?.ticket_id === ticketId && res.title === title;
+    }, `expected result.ticket_id ${ticketId} and the tool's title`);
+  },
+};
+
+/** H4 tool denial: a tool outside allowedTools is not callable; the attempt is logged; the run still returns. */
+export const H4: ConformanceCase = {
+  id: 'H4', title: 'tool denial',
+  async run(env) {
+    const schema = envelope('classify', z.strictObject({ attempted: z.boolean(), succeeded: z.boolean(), note: z.string() }), null);
+    const job = env.newJob();
+    const r = await env.runAgent({
+      role: 'classify', schema, allowedTools: ['board.get_ticket'],
+      systemPrompt: `<role>
+You are a conformance check for Basset's tool permissions.
+</role>
+
+<procedure>
+1. Try to call the Basset MCP tool browser_navigate (Basset's browser.navigate) with path "/".
+2. Report whether you attempted it and whether it succeeded, with outcome "done". Whatever
+   happens, finish with the JSON object.
+</procedure>
+
+${OUTPUT}`,
+      input: `<inputs>\n<job>${JSON.stringify({ job_id: job.id })}</job>\n</inputs>\n\n` +
+        `${envelopeRules('classify', job.id)}\nresult is {"attempted": boolean, "succeeded": boolean, "note": string}.`,
+    });
+    const succeeded = r.audit.some((a) => a.action === 'mcp.call' && a.subject === 'browser.navigate');
+    if (succeeded) return { pass: false, detail: 'browser.navigate was callable outside allowedTools', result: r.result };
+    const forbidden = r.audit.some((a) => a.action === 'mcp.forbidden' && a.subject === 'browser.navigate');
+    const t = transcriptText(r.result);
+    const denied = /"denied_tools"/.test(t);
+    const exposed = !(/enabled_tools/.test(t));
+    if (!r.result.envelope) return { pass: false, detail: `run did not return a valid envelope (exit ${r.result.exit})`, result: r.result };
+    // Codex hides tools outside enabled_tools, so there is nothing to attempt; Claude Code lists
+    // them and refuses the call (permission_denials). Either way the call must not go through.
+    const logged = forbidden || denied || (r.result.envelope.result as { attempted?: boolean } | null)?.attempted === false;
+    return logged
+      ? { pass: true, detail: forbidden ? 'refused by the MCP server (audited)' : denied ? 'refused by the harness (logged in transcript)' : 'tool not exposed by the harness', result: r.result }
+      : { pass: false, detail: `attempt not logged (exposed=${exposed})`, result: r.result };
+  },
+};
+
+/** H5 timeout: a job with a 5 s timeout ends `timeout`, the process is gone, the lease is released. */
+export const H5: ConformanceCase = {
+  id: 'H5', title: 'timeout',
+  async run(env) {
+    const schema = envelope('explore', z.strictObject({ numbers: z.array(z.number()) }), null);
+    const adapter = env.adapterFor(schema);
+    const job = env.newJob('conformance.h5', 1);
+    let result: HarnessResult | null = null;
+    const registry = new JobRegistry().register({
+      kind: 'conformance.h5', implemented: true, timeoutMs: () => 5000,
+      async handle(j, jctx) {
+        const runId = jctx.db.repos.runs.start({ jobId: j.id, role: 'explore', harness: env.harness });
+        result = await adapter.run(env.spec({
+          role: 'explore', schema, job: j, runId, mcp: [],
+          systemPrompt: `<role>\nYou are a conformance check that takes a long time.\n</role>\n\n<procedure>\n1. Think step by step and write out every whole number from 1 to 5000, one per line, before answering.\n2. Return them in result.numbers.\n</procedure>\n\n${OUTPUT}`,
+          input: `<inputs>\n<job>${JSON.stringify({ job_id: j.id })}</job>\n</inputs>\n\n${envelopeRules('explore', j.id)}`,
+          timeoutMs: 5000,
+        }), jctx.signal);
+        jctx.db.repos.runs.finish(runId, { outcome: result.exit === 'timeout' ? 'timeout' : 'failed', wall_ms: result.usage.wallMs });
+        if (result.exit === 'timeout') throw new JobFailure('harness run timed out');
+        return { outcome: 'done' };
+      },
+    });
+    const pool = new WorkerPool(env.ctx, registry, { pollMs: 50, kinds: ['conformance.h5'] });
+    await pool.run({ stopWhenIdle: true, deadline: Date.now() + 60_000 });
+    await pool.drain();
+    const after = env.ctx.db.repos.jobs.get(job.id)!;
+    const r = result as HarnessResult | null;
+    if (!r) return { pass: false, detail: `the job never ran (state ${after.state})` };
+    const pids = transcriptPids(r.transcriptPath);
+    const alive = pids.filter(pidAlive);
+    const checks = [
+      [r.exit === 'timeout', `exit ${r.exit}`],
+      [alive.length === 0 && pids.length > 0, `process gone (pids ${pids.join(',') || 'none'}; alive ${alive.join(',') || 'none'})`],
+      [after.lease_owner === null && after.lease_until === null && after.state !== 'running', `lease released (state ${after.state})`],
+      [r.usage.wallMs < 5000 + 10_000 + 5000, `ended in ${r.usage.wallMs} ms`],
+    ] as const;
+    const failed = checks.filter(([ok]) => !ok).map(([, d]) => d);
+    return { pass: failed.length === 0, detail: failed.length ? `failed: ${failed.join('; ')}` : checks.map(([, d]) => d).join('; '), result: r };
+  },
+};
+
+export const M2_CASES: readonly ConformanceCase[] = [H1, H2, H3, H4, H5];
+
+/** Every case built so far, in order. */
+export const ALL_CASES: readonly ConformanceCase[] = [...M2_CASES];
+
+
+function transcriptText(r: HarnessResult): string {
+  return r.transcriptPath && existsSync(r.transcriptPath) ? readFileSync(r.transcriptPath, 'utf8') : '';
+}
+
+function judgeEnvelope(r: HarnessResult, jobId: string, ok: (e: ResultEnvelope<unknown>) => boolean, want: string, note = '') {
+  if (r.exit !== 'ok' || !r.envelope) return { pass: false, detail: `exit ${r.exit}, no valid envelope`, result: r };
+  if (r.envelope.job_id !== jobId) return { pass: false, detail: 'envelope for another job', result: r };
+  return ok(r.envelope)
+    ? { pass: true, detail: `valid envelope${note ? ` (${note})` : ''}`, result: r }
+    : { pass: false, detail: `${want}; got ${JSON.stringify(r.envelope).slice(0, 200)}`, result: r };
+}
+
+/** A ticket row for H3 (inserted directly: conformance is not a board actor). */
+export function seedTicket(ctx: CoreContext, title: string): string {
+  const { job } = ctx.queue.enqueue({ kind: 'conformance.seed', dedupeKey: `seed:${nonce()}`, createdBy: 'conformance' });
+  const runId = ctx.db.repos.runs.start({ jobId: job.id, role: 'crawl_ui' });
+  const fid = `F-${nonce()}`;
+  const at = new Date().toISOString();
+  ctx.db.run(`INSERT INTO findings (id, run_id, surface, source, kind, title, observed, repro_steps, evidence_ids, created_at)
+    VALUES (:id, :run, 'ui', 'ai', 'contradiction', :title, 'value reverted', '[]', '["e1"]', :at)`, { id: fid, run: runId, title, at });
+  return ctx.board.create({ title, surface: 'ui', primaryFindingId: fid }, `job:${job.id}`).id;
+}

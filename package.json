@@ -5,6 +5,7 @@
   "license": "Apache-2.0",
   "workspaces": [
     "packages/*",
+    "prompts",
     "fixtures/demo-app",
     "conformance"
   ],
@@ -17,7 +18,7 @@
     "demo": "bun --cwd fixtures/demo-app run dev",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test packages conformance scripts",
+    "test": "bun test packages conformance scripts prompts",
     "test:node": "NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run",
     "test:demo": "bun --cwd fixtures/demo-app run test",
     "check:hygiene": "bun scripts/hygiene.ts"

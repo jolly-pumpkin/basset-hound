@@ -39,6 +39,14 @@ export interface Repos {
   };
   evidence: {
     byRun(runId: string): EvidenceRow[];
+    get(id: string): EvidenceRow | undefined;
+    insert(e: { id?: string; runId: string; kind: string; uri: string; mime: string; caption?: string | null;
+      sha256: string; bytes: number }): string;
+  };
+  promptVersions: {
+    /** Records a rendered template's hash once (sha256 of the template without job inputs). */
+    upsert(p: { hash: string; role: string; templatePath: string }): void;
+    get(hash: string): { hash: string; role: string; template_path: string; created_at: string } | undefined;
   };
 }
 
@@ -121,6 +129,23 @@ export function createRepos(db: Db): Repos {
     },
     evidence: {
       byRun: (runId) => db.all<EvidenceRow>('SELECT * FROM evidence WHERE run_id = :runId ORDER BY created_at', { runId }),
+      get: (id) => db.get<EvidenceRow>('SELECT * FROM evidence WHERE id = :id', { id }),
+      insert(e) {
+        const id = e.id ?? ulid();
+        db.run(`INSERT INTO evidence (id, run_id, kind, uri, mime, caption, sha256, bytes, created_at)
+          VALUES (:id, :run, :kind, :uri, :mime, :caption, :sha, :bytes, :at)`, {
+          id, run: e.runId, kind: e.kind, uri: e.uri, mime: e.mime, caption: e.caption ?? null,
+          sha: e.sha256, bytes: e.bytes, at: iso(),
+        });
+        return id;
+      },
+    },
+    promptVersions: {
+      upsert(p) {
+        db.run(`INSERT INTO prompt_versions (hash, role, template_path, created_at) VALUES (:hash, :role, :path, :at)
+          ON CONFLICT(hash) DO NOTHING`, { hash: p.hash, role: p.role, path: p.templatePath, at: iso() });
+      },
+      get: (hash) => db.get('SELECT * FROM prompt_versions WHERE hash = :hash', { hash }),
     },
   };
 }
