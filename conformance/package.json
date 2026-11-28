@@ -1,0 +1,8 @@
+{
+  "name": "@basset/conformance",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Harness (H1-H11) and plugin conformance suites; cases land in M2"
+}

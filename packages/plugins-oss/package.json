@@ -1,0 +1,14 @@
+{
+  "name": "@basset/plugins-oss",
+  "version": "0.0.0",
+  "description": "Open-source plugins: trackers, code host, notifiers, evidence, auth",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@basset/plugin-api": "workspace:*"
+  },
+  "private": false
+}

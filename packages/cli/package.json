@@ -1,0 +1,21 @@
+{
+  "name": "@basset/cli",
+  "version": "0.0.0",
+  "description": "The basset command-line interface",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@basset/core": "workspace:*",
+    "@basset/plugin-api": "workspace:*",
+    "commander": "15.1.0"
+  },
+  "bin": {
+    "basset": "./src/bin.ts"
+  },
+  "devDependencies": {
+    "yaml": "2.9.1"
+  }
+}

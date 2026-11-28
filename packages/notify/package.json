@@ -1,0 +1,14 @@
+{
+  "name": "@basset/notify",
+  "version": "0.0.0",
+  "description": "Message sinks and deterministic notification checks",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@basset/plugin-api": "workspace:*"
+  },
+  "private": false
+}
