@@ -50,10 +50,19 @@ export function enqueueDueClockJobs(ctx: CoreContext, registry: JobRegistry, now
     const slot = latestSlot(cron, new Date(last), now);
     if (!slot) continue;
     const slotIso = iso(slot);
-    const res = ctx.queue.enqueue({ kind, dedupeKey: `${kind}:${slotIso}`, params: { slot: slotIso },
-      createdBy: 'scheduler' });
+    if (kind === 'crawl.ui') {
+      // One job per surface: crawl.ui:<surface>:<slot> (surfaces with runs_per_day 0 are off).
+      for (const surface of ctx.config.crawl.surfaces.filter((x) => x.runs_per_day > 0)) {
+        const res = ctx.queue.enqueue({ kind, subject: surface.id, dedupeKey: `${kind}:${surface.id}:${slotIso}`,
+          params: { slot: slotIso }, createdBy: 'scheduler' });
+        fired.push({ kind, slot: slotIso, created: res.created });
+      }
+    } else {
+      const res = ctx.queue.enqueue({ kind, dedupeKey: `${kind}:${slotIso}`, params: { slot: slotIso },
+        createdBy: 'scheduler' });
+      fired.push({ kind, slot: slotIso, created: res.created });
+    }
     ctx.db.repos.settings.set(key, slotIso);
-    fired.push({ kind, slot: slotIso, created: res.created });
   }
   return fired;
 }

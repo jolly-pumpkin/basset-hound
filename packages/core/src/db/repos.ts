@@ -2,7 +2,10 @@
 import { iso } from '../clock.ts';
 import { ulid } from '../ids.ts';
 import type { Db } from './index.ts';
-import type { AuditRow, EvidenceRow, JobRow, PrRow, RunRow, TicketEventRow, TicketRow, VerdictRow } from './rows.ts';
+import type {
+  AuditRow, DenylistRow, EvidenceRow, FindingRow, JobRow, PrRow, RouteRow, RouteSource, RouteStatus, RunRow,
+  TicketEventRow, TicketRow, VerdictRow,
+} from './rows.ts';
 
 export interface Repos {
   audit: {
@@ -42,6 +45,32 @@ export interface Repos {
     get(id: string): EvidenceRow | undefined;
     insert(e: { id?: string; runId: string; kind: string; uri: string; mime: string; caption?: string | null;
       sha256: string; bytes: number }): string;
+  };
+  routes: {
+    get(id: string): RouteRow | undefined;
+    byTemplate(template: string): RouteRow | undefined;
+    list(opts?: { status?: string }): RouteRow[];
+    /**
+     * Inserts a route or merges into the existing row: roles and tasks are unioned, and a higher
+     * status is kept (excluded > pinned > active > discovered > gone; a reviewed route keeps its own).
+     */
+    upsert(r: { template: string; title?: string | null; source: RouteSource; status?: RouteStatus; roles?: string[];
+      tasks?: string[]; weight?: number }): { route: RouteRow; created: boolean };
+    visited(id: string, at?: string): void;
+    review(id: string, patch: { status?: RouteStatus; tasks?: string[]; title?: string | null }): void;
+  };
+  denylist: {
+    list(opts?: { status?: string; kind?: string }): DenylistRow[];
+    /** Adds an entry if (kind, pattern) is new; existing entries keep their status. */
+    propose(e: { kind: DenylistRow['kind']; pattern: string; source: string; status?: DenylistRow['status'] }): { row: DenylistRow; created: boolean };
+    setStatus(id: string, status: DenylistRow['status']): void;
+  };
+  findings: {
+    get(id: string): FindingRow | undefined;
+    byRun(runId: string): FindingRow[];
+    insert(f: { runId: string; routeId: string | null; surface: FindingRow['surface']; source: FindingRow['source']; kind: string;
+      title: string; expected: string | null; observed: string; reproSteps: unknown[]; severity: string | null;
+      modelConfidence: number | null; fingerprint: string | null; evidenceIds: string[] }): string;
   };
   promptVersions: {
     /** Records a rendered template's hash once (sha256 of the template without job inputs). */
@@ -136,6 +165,76 @@ export function createRepos(db: Db): Repos {
           VALUES (:id, :run, :kind, :uri, :mime, :caption, :sha, :bytes, :at)`, {
           id, run: e.runId, kind: e.kind, uri: e.uri, mime: e.mime, caption: e.caption ?? null,
           sha: e.sha256, bytes: e.bytes, at: iso(),
+        });
+        return id;
+      },
+    },
+    routes: {
+      get: (id) => db.get<RouteRow>('SELECT * FROM routes WHERE id = :id', { id }),
+      byTemplate: (template) => db.get<RouteRow>('SELECT * FROM routes WHERE path_template = :t', { t: template }),
+      list: (opts = {}) => db.all<RouteRow>(
+        `SELECT * FROM routes ${opts.status ? 'WHERE status = :status' : ''} ORDER BY path_template`, { status: opts.status }),
+      upsert(r) {
+        const rank: Record<string, number> = { excluded: 5, pinned: 4, active: 3, discovered: 2, gone: 1 };
+        const prev = db.get<RouteRow>('SELECT * FROM routes WHERE path_template = :t', { t: r.template });
+        const status = r.status ?? (r.source === 'pinned' ? 'pinned' : 'discovered');
+        if (!prev) {
+          const id = ulid();
+          db.run(`INSERT INTO routes (id, path_template, title, source, status, roles, tasks, weight, created_at)
+            VALUES (:id, :t, :title, :source, :status, :roles, :tasks, :weight, :at)`, {
+            id, t: r.template, title: r.title ?? null, source: r.source, status, roles: JSON.stringify([...new Set(r.roles ?? [])]),
+            tasks: JSON.stringify([...new Set(r.tasks ?? [])]), weight: r.weight ?? 1.0, at: iso(),
+          });
+          return { route: db.get<RouteRow>('SELECT * FROM routes WHERE id = :id', { id })!, created: true };
+        }
+        const roles = [...new Set([...(JSON.parse(prev.roles) as string[]), ...(r.roles ?? [])])];
+        const tasks = [...new Set([...(JSON.parse(prev.tasks) as string[]), ...(r.tasks ?? [])])];
+        const keep = Boolean(prev.reviewed_at) || (rank[prev.status] ?? 0) >= (rank[status] ?? 0);
+        db.run(`UPDATE routes SET title = COALESCE(title, :title), roles = :roles, tasks = :tasks, status = :status,
+          source = :source WHERE id = :id`, {
+          id: prev.id, title: r.title ?? null, roles: JSON.stringify(roles), tasks: JSON.stringify(tasks),
+          status: keep ? prev.status : status, source: keep ? prev.source : r.source,
+        });
+        return { route: db.get<RouteRow>('SELECT * FROM routes WHERE id = :id', { id: prev.id })!, created: false };
+      },
+      visited(id, at = iso()) { db.run('UPDATE routes SET last_visited_at = :at WHERE id = :id', { id, at }); },
+      review(id, patch) {
+        db.run(`UPDATE routes SET status = COALESCE(:status, status), tasks = COALESCE(:tasks, tasks),
+          title = COALESCE(:title, title), reviewed_at = :at WHERE id = :id`, {
+          id, status: patch.status ?? null, tasks: patch.tasks ? JSON.stringify(patch.tasks) : null, title: patch.title ?? null, at: iso(),
+        });
+      },
+    },
+    denylist: {
+      list(opts = {}) {
+        const where: string[] = [];
+        if (opts.status) where.push('status = :status');
+        if (opts.kind) where.push('kind = :kind');
+        return db.all<DenylistRow>(`SELECT * FROM denylist ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at, id`,
+          { status: opts.status, kind: opts.kind });
+      },
+      propose(e) {
+        const prev = db.get<DenylistRow>('SELECT * FROM denylist WHERE kind = :k AND pattern = :p', { k: e.kind, p: e.pattern });
+        if (prev) return { row: prev, created: false };
+        const id = ulid();
+        db.run(`INSERT INTO denylist (id, kind, pattern, status, source, created_at) VALUES (:id, :k, :p, :s, :src, :at)`,
+          { id, k: e.kind, p: e.pattern, s: e.status ?? 'proposed', src: e.source, at: iso() });
+        return { row: db.get<DenylistRow>('SELECT * FROM denylist WHERE id = :id', { id })!, created: true };
+      },
+      setStatus(id, status) { db.run('UPDATE denylist SET status = :s WHERE id = :id', { id, s: status }); },
+    },
+    findings: {
+      get: (id) => db.get<FindingRow>('SELECT * FROM findings WHERE id = :id', { id }),
+      byRun: (runId) => db.all<FindingRow>('SELECT * FROM findings WHERE run_id = :runId ORDER BY created_at, id', { runId }),
+      insert(f) {
+        if (!f.evidenceIds.length) throw new Error('a finding must cite at least one evidence id');
+        const id = ulid();
+        db.run(`INSERT INTO findings (id, run_id, route_id, surface, source, kind, title, expected, observed, repro_steps,
+          severity, model_confidence, fingerprint, evidence_ids, created_at)
+          VALUES (:id, :run, :route, :surface, :source, :kind, :title, :expected, :observed, :steps, :severity, :conf, :fp, :ev, :at)`, {
+          id, run: f.runId, route: f.routeId, surface: f.surface, source: f.source, kind: f.kind, title: f.title,
+          expected: f.expected, observed: f.observed, steps: JSON.stringify(f.reproSteps), severity: f.severity,
+          conf: f.modelConfidence, fp: f.fingerprint, ev: JSON.stringify(f.evidenceIds), at: iso(),
         });
         return id;
       },

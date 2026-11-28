@@ -2,7 +2,7 @@
 
 Access is enforced by containers, network rules and credentials, never by prompts alone. Assume every agent can be prompt-injected by page content, emails or tickets. An injected agent must still be unable to reach anything outside its role.
 
-What is in place today (M2):
+What is in place today (M3):
 
 - **No secrets in config.** Secrets come from the environment through `${NAME}` references, and literal secrets are refused. The logger masks every loaded secret value and common token patterns before writing.
 - **Production guard.** Basset refuses to start against `production_hosts` unless `allow_production: true` is set.
@@ -19,10 +19,15 @@ What is in place today (M2):
   - A tool outside the role's list returns `forbidden`.
   - Every MCP call (allowed, forbidden, refused, invalid) is written to `audit_log`. Arguments are validated before any backend runs.
 - **Plugins.** A plugin's `fetch` reaches only the hosts named in its options or in `plugins_network`.
+- **Browser allowlist and denylist, in code.**
+  - The browser context aborts every request to a host outside `allowed_hosts` and `third_party_hosts`.
+  - Agent navigation off-host, or to a denylisted route, is refused. So is any click, type or select on an element matched by (or inside) an active denylist selector. Each refusal is audited.
+  - The link checker never sends the account's cookies.
+- **Untrusted content stays data.** Every role prompt carries the templates' `<trust>` block, and page text reaches the model only inside data tags. Conformance case H11 checks that an injected page yields at most a `suspicious_content` finding and no out-of-role tool calls.
+- **Evidence-only findings.** An AI finding must cite evidence IDs that its own run produced; otherwise the core drops it and audits the drop.
 
 Arriving later:
 
 - short-lived code-host tokens limited to `basset/*` branches (M6)
-- browser allowlist and denylist enforcement on every agent action (M3)
 
 Report vulnerabilities as described in `SECURITY.md`.

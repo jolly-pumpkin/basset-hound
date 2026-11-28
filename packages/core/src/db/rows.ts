@@ -50,3 +50,24 @@ export interface EvidenceRow {
 export interface AuditRow {
   id: number; at: string; actor: string; action: string; subject: string | null; detail: string | null;
 }
+
+export type RouteSource = 'sitemap' | 'manifest' | 'seed' | 'pinned' | 'explore' | 'crawl' | 'traffic';
+export type RouteStatus = 'pinned' | 'active' | 'discovered' | 'gone' | 'excluded';
+
+export interface RouteRow {
+  id: string; path_template: string; title: string | null; source: RouteSource; status: RouteStatus;
+  roles: string; tasks: string; weight: number; last_visited_at: string | null; consecutive_404: number;
+  created_at: string; reviewed_at: string | null;
+}
+
+export interface DenylistRow {
+  id: string; kind: 'selector' | 'route' | 'host'; pattern: string; status: 'proposed' | 'active' | 'rejected';
+  source: string; created_at: string;
+}
+
+export interface FindingRow {
+  id: string; run_id: string; route_id: string | null; surface: 'ui' | 'email' | 'sms'; source: 'signal' | 'probe' | 'ai';
+  kind: string; title: string; expected: string | null; observed: string; repro_steps: string; severity: string | null;
+  model_confidence: number | null; confidence_label: string | null; replays_total: number; replays_present: number;
+  fingerprint: string | null; ticket_id: string | null; evidence_ids: string; created_at: string;
+}

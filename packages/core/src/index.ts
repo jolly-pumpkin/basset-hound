@@ -28,6 +28,13 @@ export * from './jobs/types.ts';
 export * from './log.ts';
 export * from './plugins.ts';
 export * from './prompts.ts';
+export * from './fingerprint.ts';
+export * from './routes.ts';
+export * from './browser.ts';
+export * from './discovery.ts';
+export * from './jobs/crawl-ui.ts';
+export * from './jobs/map-explore.ts';
+export * from './jobs/probe-timing.ts';
 export * from './doctor.ts';
 export * from './agent.ts';
 export * from './mcp.ts';
@@ -48,6 +55,7 @@ export interface ContextOptions {
    */
   runner?: 'docker' | 'local';
   mcp?: McpHub;
+  baseDir?: string;
 }
 
 /** Harness registry whose adapters run in per-role Docker sandboxes (or locally). */
@@ -82,6 +90,7 @@ export function createContext(config: BassetConfig, opts: ContextOptions = {}): 
     : { host: '127.0.0.1' });
   return {
     mcp,
+    baseDir: opts.baseDir ?? process.cwd(),
     db,
     queue: new Queue(db),
     board: new Board(db),

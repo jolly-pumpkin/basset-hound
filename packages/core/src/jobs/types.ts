@@ -21,6 +21,8 @@ export interface CoreContext {
   clock: Clock;
   /** Basset's MCP server (started on first use). Absent in contexts that run no agents. */
   mcp?: McpHub;
+  /** Directory of basset.yaml (relative plugin paths and options resolve against it). */
+  baseDir?: string;
 }
 
 export interface JobContext extends CoreContext {

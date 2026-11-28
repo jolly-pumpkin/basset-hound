@@ -1,0 +1,169 @@
+// The core owns the browser (agents never drive Playwright): one fresh context per job, logged in
+// through the TargetAuth plugin, evidence written through the evidence plugin and the `evidence`
+// table, the allowlist/denylist enforced by @basset/browser's Guard, and every refusal audited.
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  BrowserSession, Guard, GuardRefusal, launchBrowser, newJobContext, SignalHub,
+  type EvidenceWriter, type JobContext, type RawFinding,
+} from '@basset/browser';
+import { ToolRefusal } from '@basset/mcp-server';
+import type { EvidenceStore, TargetAuth, TestAccount } from '@basset/plugin-api';
+import type { Browser } from 'playwright';
+import type { BassetConfig } from './config/schema.ts';
+import { fingerprint } from './fingerprint.ts';
+import type { CoreContext } from './jobs/types.ts';
+import type { RunHandlers } from './mcp.ts';
+import { PluginRegistry } from './plugins.ts';
+import { templatePath } from './routes.ts';
+
+const registries = new WeakMap<BassetConfig, Promise<PluginRegistry>>();
+
+/** The deployment's plugins, loaded once per config. */
+export function pluginsFor(ctx: CoreContext): Promise<PluginRegistry> {
+  let p = registries.get(ctx.config);
+  if (!p) {
+    p = new PluginRegistry(ctx.config, { db: ctx.db, log: ctx.log, baseDir: ctx.baseDir }).loadAll();
+    registries.set(ctx.config, p);
+  }
+  return p;
+}
+
+/** Guard rules: config denylist plus active `denylist` rows. */
+export function guardFor(ctx: CoreContext, actor: string): Guard {
+  const t = ctx.config.target;
+  const rows = ctx.db.repos.denylist.list({ status: 'active' });
+  return new Guard({
+    baseUrl: t.base_url,
+    allowedHosts: t.allowed_hosts,
+    deniedRoutes: [...t.denylist.routes, ...rows.filter((r) => r.kind === 'route').map((r) => r.pattern)],
+    deniedSelectors: [...t.denylist.selectors, ...rows.filter((r) => r.kind === 'selector').map((r) => r.pattern)],
+  }, (e) => {
+    ctx.db.repos.audit.insert({ actor, action: 'browser.refused', subject: e.target, detail: e });
+    ctx.log.warn(e, 'browser action refused');
+  });
+}
+
+/** Evidence through the evidence plugin, recorded in the `evidence` table for one run. */
+export function evidenceWriter(ctx: CoreContext, store: EvidenceStore, runId: string): EvidenceWriter {
+  let seq = 0;
+  return {
+    async save(e) {
+      const data = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data, 'utf8');
+      seq += 1;
+      const ref = await store.put(runId, `${String(seq).padStart(4, '0')}-${e.name}`, data, e.mime);
+      return ctx.db.repos.evidence.insert({ runId, kind: e.kind, uri: ref.uri, mime: e.mime, caption: e.caption ?? null,
+        sha256: createHash('sha256').update(data).digest('hex'), bytes: data.length });
+    },
+  };
+}
+
+export function accountFor(ctx: CoreContext, id?: string | null): TestAccount {
+  const accts = ctx.config.target.accounts;
+  const a = id ? accts.find((x) => x.id === id) : accts[0];
+  if (!a) throw new Error(`no test account '${id}' in target.accounts`);
+  return a;
+}
+
+export interface BrowserJob {
+  browser: Browser;
+  job: JobContext;
+  guard: Guard;
+  hub: SignalHub;
+  session: BrowserSession;
+  evidence: EvidenceWriter;
+  account: TestAccount;
+  /** MCP backends for this run's browser tools. */
+  handlers(): RunHandlers;
+  /** Closes the browser and stores trace, video and HAR as evidence. */
+  close(): Promise<void>;
+}
+
+export interface BrowserJobOptions {
+  runId: string;
+  actor: string;
+  accountId?: string | null;
+  viewport?: { w: number; h: number };
+  /** Off for probes and discovery to keep them fast. */
+  record?: boolean;
+}
+
+export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Promise<BrowserJob> {
+  const plugins = await pluginsFor(ctx);
+  const t = ctx.config.target;
+  const store = await plugins.create('evidence', ctx.config.evidence.plugin, ctx.config.evidence.options);
+  const auth = await plugins.create('auth', t.auth.plugin, t.auth.options) as TargetAuth;
+  const evidence = evidenceWriter(ctx, store, o.runId);
+  const account = accountFor(ctx, o.accountId);
+  const guard = guardFor(ctx, o.actor);
+  const browser = await launchBrowser();
+  let job: JobContext;
+  try {
+    job = await newJobContext(browser, {
+      baseUrl: t.base_url, allowedHosts: t.allowed_hosts, thirdPartyHosts: t.third_party_hosts,
+      viewport: o.viewport ?? ctx.config.crawl.viewports[0] ?? { w: 1280, h: 800 },
+      account, auth, recordDir: mkdtempSync(join(tmpdir(), 'basset-rec-')),
+      video: o.record ?? true, trace: o.record ?? true,
+      onBlocked: (url) => ctx.db.repos.audit.insert({ actor: o.actor, action: 'browser.blocked_request', subject: url }),
+    });
+  } catch (e) {
+    await browser.close();
+    throw e;
+  }
+  const hub = new SignalHub({
+    evidence,
+    cfg: {
+      baseUrl: t.base_url, allowedHosts: t.allowed_hosts, ignoreConsole: ctx.config.crawl.ignore.console,
+      ignoreNetworkHosts: ctx.config.crawl.ignore.network_hosts, expectedStatus: t.expected_status,
+      deniedRoutes: guard.rules.deniedRoutes,
+    },
+  });
+  const session = new BrowserSession(job, guard, hub, evidence);
+  const refusals = <A extends unknown[], R>(fn: (...a: A) => Promise<R>) => async (...a: A): Promise<R> => {
+    try { return await fn(...a); } catch (e) {
+      if (e instanceof GuardRefusal) throw new ToolRefusal(e.code, e.message);
+      throw e;
+    }
+  };
+  return {
+    browser, job, guard, hub, session, evidence, account,
+    handlers: () => ({
+      'browser.navigate': refusals((a) => session.navigate(String(a.path))),
+      'browser.click': refusals((a) => session.click(String(a.selector))),
+      'browser.type': refusals((a) => session.type(String(a.selector), String(a.text))),
+      'browser.select': refusals((a) => session.select(String(a.selector), a.values as string[])),
+      'browser.press': refusals((a) => session.press(String(a.key))),
+      'browser.snapshot': () => session.snapshot(),
+      'browser.signals': () => session.signals(),
+      'evidence.capture': (a) => session.capture(String(a.label)),
+    }),
+    async close() {
+      await hub.close();
+      const files = await job.close();
+      await browser.close();
+      const put = async (path: string | undefined, kind: 'trace' | 'video' | 'network', mime: string, caption: string) => {
+        if (!path) return;
+        try { await evidence.save({ kind, name: path.split('/').at(-1)!, data: readFileSync(path), mime, caption }); } catch (e) {
+          ctx.log.warn({ path, kind, err: (e as Error).message }, 'recording not stored');
+        }
+      };
+      await put(files.trace, 'trace', 'application/zip', 'Playwright trace');
+      await put(files.video, 'video', 'video/webm', 'video');
+      await put(files.har, 'network', 'application/json', 'HAR (auth headers and cookies stripped)');
+    },
+  };
+}
+
+/** Stores a signal or probe finding (surface ui) with its route and fingerprint. */
+export function storeRawFinding(ctx: CoreContext, runId: string, f: RawFinding): string {
+  const template = templatePath(f.path);
+  const route = ctx.db.repos.routes.byTemplate(template) ?? ctx.db.repos.routes.upsert({ template, source: 'crawl' }).route;
+  return ctx.db.repos.findings.insert({
+    runId, routeId: route.id, surface: 'ui', source: f.source, kind: f.kind, title: f.title, expected: f.expected,
+    observed: f.observed, reproSteps: f.steps, severity: f.severity, modelConfidence: null,
+    fingerprint: fingerprint({ surface: 'ui', routeTemplate: template, kind: f.kind, signatureType: f.signatureType, signature: f.signature }),
+    evidenceIds: f.evidenceIds,
+  });
+}

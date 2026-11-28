@@ -1,4 +1,4 @@
-# Architecture (as built through M2)
+# Architecture (as built through M3)
 
 **Rule:** deterministic code decides; models only propose. Only `@basset/harness` may call a model or a coding agent.
 
@@ -60,6 +60,50 @@ See [harness.md](harness.md). In outline:
 - times out every method call after 30 s.
 
 `@basset/plugins-oss` provides `evidence-local` and `auth-form-login`.
+
+## Browser, discovery and UI crawling (M3)
+
+Agents never drive Playwright. The core owns the browser (`core/browser.ts`). Each job gets a fresh Chromium context:
+
+- logged in through the `TargetAuth` plugin;
+- requests to hosts outside `allowed_hosts` and `third_party_hosts` aborted;
+- video and trace on, with a HAR whose auth headers and cookies are stripped before storage;
+- evidence written through the evidence plugin and the `evidence` table.
+
+`@basset/browser` provides:
+
+- **`Guard`** refuses off-host navigation, denylisted routes, and actions on elements matched by (or inside) an active denylist selector. Every refusal is audited as `browser.refused`, and MCP returns `refused: <code>`. The active lists are the config denylist plus active `denylist` rows.
+- **`BrowserSession`** backs the MCP browser tools:
+  - It records every action as a replayable step, waits for the network to go quiet (up to 5 s) after each action, and remembers every evidence ID it hands out.
+  - `snapshot()` returns a screenshot, a trimmed DOM of at most 20 KB and the URL.
+  - `capture()` adds the last 30 s of console and network output.
+- **Signal collectors** (`signals/`): console, network, dead links, accessibility and overflow, exactly as the design's table describes.
+  - Dead links are checked with cookie-less requests, so a link checker can never sign the account out.
+  - Requests the allowlist blocked, and requests cancelled by navigation, are not network errors.
+- **Timing probes** (`probes/`): double submit, slow network, back and refresh, and two tabs, on the submit buttons of pinned flows. Each method and flag condition follows the design's table. Some details the design leaves open are settled like this:
+  - Probes fill form fields with test values (the account's sink address for emails).
+  - The slow-network probe compares against the same save on a normal network, so only staleness that the slow network introduces is flagged.
+  - The two-tab probe applies to edit forms with at least two saved fields. Tab 1 changes one field and tab 2 another; if tab 1's change is gone after a reload, and tab 2 got no conflict status (409/412) and no warning, that is a silent overwrite.
+  - The double-submit probe implements the design's request rule: two identical non-GET requests both answered 2xx. It cannot see records or messages generically, so it does not check for duplicates of those.
+
+`core/discovery.ts` (`basset init`, `map.explore`):
+
+1. Seeds, pinned flows, the sitemap (`auto` tries `/sitemap.xml`) and `RouteSource` plugins come first.
+2. Then a breadth-first crawl runs as each account role, within `discovery.explore`. Paths are templated (`core/routes.ts`: numeric, UUID, hex, ULID and prefixed sequence ids become `:id`).
+3. The `explore` role is called once per page whose template is not in `routes` yet.
+4. Risky controls go to `denylist` as `proposed`. `basset map review` activates or rejects them and edits route status and tasks.
+
+`crawl.ui`:
+
+- The scheduler enqueues one job per surface (`crawl.ui:<surface>:<slot>`).
+- The handler picks the start route: stale (never visited, or not in 24 h) first, weighted ×3 toward pinned, else weighted random among candidates. It picks a random mode that is not paused. `--param seed=` makes both choices reproducible.
+- It runs `crawl_ui` with the run's browser tools, then stores every hard signal and each AI finding with its fingerprint.
+- An AI finding with no evidence IDs, or with an ID the run did not produce, is dropped and audited as `finding.dropped`.
+- The AI finding's fingerprint uses the target of the step it cites, which is the nearest stable selector the core knows.
+
+`probe.timing` runs the four probes on each pinned flow, with no model.
+
+**Fingerprints** (`core/fingerprint.ts`): `sha256(surface | route_template | kind | normalized_signature)`, normalized as the design says. `fixtures/demo-app/expected.yaml` holds each planted bug's fingerprint (`bun scripts/fingerprints.ts --write`), and the demo tests check that the detectors still produce them.
 
 ## Design addenda
 

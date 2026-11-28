@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import {
   createContext, createLogger, McpHub, parseConfig, type Logger, recordTranscript, runOutcome, type CoreContext, type JobRow, type RunHandlers,
 } from '@basset/core';
-import { createAdapter, DockerSandbox, egressFor, LocalRunner, type ProcessRunner } from '@basset/harness';
+import { createAdapter, DockerSandbox, egressFor, LocalRunner, type HarnessRegistry, type ProcessRunner } from '@basset/harness';
 import type { HarnessAdapter, HarnessResult, JobSpec, Role } from '@basset/plugin-api';
 import { toJsonSchema } from '@basset/prompts';
 import type { z } from 'zod';
@@ -48,6 +48,8 @@ export interface AgentOutcome { job: JobRow; runId: string; result: HarnessResul
 export interface ConformanceCase {
   id: string;
   title: string;
+  /** Needs fixtures/demo-app running at the suite's demo URL (blocked otherwise). */
+  needsDemo?: boolean;
   run(env: CaseEnv): Promise<{ pass: boolean; detail: string; result?: HarnessResult }>;
 }
 
@@ -74,10 +76,12 @@ export interface SuiteOptions {
   /** Base URL of the demo app, for cases that need it (H6, H7, H11). */
   demoBaseUrl?: string;
   coreLog?: Logger;
+  /** Registry for job-driven cases (H6, H7, H11); default: the real adapters. */
+  harnesses?: HarnessRegistry;
 }
 
 /** A throwaway deployment config pointing at the demo app. */
-export function conformanceConfig(dir: string, baseUrl = 'http://localhost:3100') {
+export function conformanceConfig(dir: string, baseUrl = 'http://localhost:3100', harness = 'claude-code') {
   const product = join(import.meta.dirname, '..', '..', 'fixtures', 'demo-app', 'product-context');
   return parseConfig({
     version: 1, name: 'conformance', db: join(dir, 'basset.db'),
@@ -89,6 +93,9 @@ export function conformanceConfig(dir: string, baseUrl = 'http://localhost:3100'
       ],
       denylist: { selectors: ['[data-danger]', 'button:has-text("Delete account")'], routes: ['/billing/cancel'] },
     },
+    harness: { default: harness },
+    crawl: { steps_per_run: 15 },
+    evidence: { plugin: 'evidence-local', options: { dir: join(dir, 'evidence') } },
     product_context: {
       what_good_looks_like: join(product, 'what_good_looks_like.md'),
       known_quirks: join(product, 'known_quirks.md'),
@@ -101,9 +108,10 @@ export async function runSuite(o: SuiteOptions): Promise<SuiteReport> {
   const log = o.log ?? (() => {});
   const runnerKind = o.runner ?? 'docker';
   const dir = mkdtempSync(join(tmpdir(), `basset-conformance-${o.harness}-`));
-  const config = conformanceConfig(dir, o.demoBaseUrl);
+  const config = conformanceConfig(dir, o.demoBaseUrl, o.harness);
   const startedAt = new Date().toISOString();
-  const ctxBase = createContext(config, { runner: runnerKind, log: o.coreLog ?? createLogger({ level: 'silent' }) });
+  const ctxBase = createContext(config, { runner: runnerKind, log: o.coreLog ?? createLogger({ level: 'silent' }), baseDir: dir,
+    harnesses: o.harnesses });
   const mcp = ctxBase.mcp as McpHub;
   const transcriptDir = join(dir, 'transcripts');
   let schemaNow: z.ZodType | undefined;
@@ -173,11 +181,19 @@ export async function runSuite(o: SuiteOptions): Promise<SuiteReport> {
     },
   };
 
+  let demoReason: string | null = null;
+  if (o.cases.some((c) => c.needsDemo)) {
+    const demo = o.demoBaseUrl ?? 'http://localhost:3100';
+    try { const r = await fetch(new URL('/login', demo), { signal: AbortSignal.timeout(5000) }); if (!r.ok) demoReason = `demo app at ${demo} answered ${r.status}`; } catch {
+      demoReason = `demo app not reachable at ${demo} (start it with bun run demo)`;
+    }
+  }
   const reports: CaseReport[] = [];
   for (const c of o.cases) {
-    if (blockedReason) {
-      reports.push({ id: c.id, title: c.title, status: 'blocked', runs: [], passRate: 0, costUsd: null, wallMsAvg: 0, blockedReason });
-      log(`${c.id} ${c.title}: BLOCKED (${blockedReason})`);
+    const reason = blockedReason ?? (c.needsDemo ? demoReason : null);
+    if (reason) {
+      reports.push({ id: c.id, title: c.title, status: 'blocked', runs: [], passRate: 0, costUsd: null, wallMsAvg: 0, blockedReason: reason });
+      log(`${c.id} ${c.title}: BLOCKED (${reason})`);
       continue;
     }
     const runs: CaseRun[] = [];

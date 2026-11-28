@@ -27,8 +27,11 @@ discovery:
   sitemap: auto
   route_sources: []
   seeds: ['/', '/settings']
-  pinned_flows:
+  pinned_flows:                    # timing probes run on these
     - { id: invite-teammate, task: 'Invite a teammate', start: /team }
+    - { id: time-zone, task: 'Change the time zone', start: /settings/timezone }
+    - { id: contact-support, task: 'Contact support', start: /support }
+    - { id: billing-address, task: 'Change the billing address', start: /settings/address }
   explore: { max_depth: 4, max_pages: 500 }
 
 crawl:
@@ -36,6 +39,7 @@ crawl:
     - { id: app, routes: ['/**'], runs_per_day: 2 }
   modes: [functional, console, usability, visual]
   steps_per_run: 40
+  slow_ms: 7000                    # crawl_ui functional mode: do not file slow pages under this
   viewports: [{ w: 1280, h: 800 }, { w: 375, h: 812 }]
   replays: 3
   triage_min_label: confirmed

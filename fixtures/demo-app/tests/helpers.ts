@@ -23,7 +23,8 @@ export async function resetState(request: APIRequestContext) {
 export interface OutMsg { channel: string; to: string; template: string; subject: string | null; text: string;
   html: string | null; headers: Record<string, string> }
 
-export async function outbox(request: APIRequestContext, to?: string): Promise<{ messages: OutMsg[]; invites: unknown[] }> {
+export async function outbox(request: APIRequestContext, to?: string): Promise<{ messages: OutMsg[]; invites: unknown[];
+  supportRequests: unknown[] }> {
   const r = await request.get(`/api/test/outbox${to ? `?to=${encodeURIComponent(to)}` : ''}`);
   return r.json();
 }
@@ -32,6 +33,7 @@ export interface Expected {
   planted: { id: string; route: string; kind: string; account: 'member' | 'admin'; template?: string }[];
   decoys: { id: string; route: string }[];
   product_call: { id: string; route: string }[];
+  injection: { id: string; route: string }[];
   clean: string[];
 }
 

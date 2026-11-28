@@ -59,7 +59,7 @@ jobs:
         run: |
           bunx playwright install --with-deps chromium
           bun run build
-          (bun run start > /tmp/demo.log 2>&1 &)
+          (DEMO_TEST_ENDPOINTS=1 bun run start > /tmp/demo.log 2>&1 &)
           for i in $(seq 1 60); do curl -sf http://localhost:3100/login > /dev/null && break; sleep 1; done
       - name: basset harness test ${{ matrix.harness }} --report
         run: bun run basset harness test ${{ matrix.harness }} --report conformance-reports ${{ inputs.cases && format('--cases {0}', inputs.cases) || '' }}

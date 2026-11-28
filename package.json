@@ -21,7 +21,9 @@
     "test": "bun test packages conformance scripts prompts",
     "test:node": "NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run",
     "test:demo": "bun --cwd fixtures/demo-app run test",
-    "check:hygiene": "bun scripts/hygiene.ts"
+    "check:hygiene": "bun scripts/hygiene.ts",
+    "test:browser": "bun test packages/browser/test/demo.test.ts packages/core/test/m3.demo.test.ts",
+    "fingerprints": "bun scripts/fingerprints.ts"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",

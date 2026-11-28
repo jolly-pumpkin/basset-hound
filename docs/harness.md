@@ -66,4 +66,6 @@ basset harness test claude-code --report            # per-role Docker sandboxes 
 basset harness test codex --runner local --cases H1,H3
 ```
 
+Cases H6, H7 and H11 (M3) run the real `crawl.ui` job against `fixtures/demo-app` (`--demo-url`, default `http://localhost:3100`). If the demo app is not reachable, they are reported as blocked.
+
 `--report [dir]` writes JSON and markdown with pass rate, cost and wall time per case. `conformance/test` checks the runner and every pass condition without credentials: a scripted agent calls the real MCP server, and a stub CLI that ignores SIGTERM exercises H5. The `conformance` workflow runs the real suite nightly, on demand, and on harness or prompt changes. It needs the `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` repo secrets.
