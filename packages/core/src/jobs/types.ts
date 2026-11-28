@@ -1,0 +1,42 @@
+import type { Role } from '@basset/plugin-api';
+import type { HarnessRegistry } from '@basset/harness';
+import type { Board } from '../board.ts';
+import type { Clock } from '../clock.ts';
+import type { BassetConfig } from '../config/schema.ts';
+import type { Controls } from '../control.ts';
+import type { Db, JobRow } from '../db/index.ts';
+import type { Logger } from '../log.ts';
+import type { Queue } from '../queue.ts';
+
+/** Shared services every handler, worker and command receives. */
+export interface CoreContext {
+  db: Db;
+  queue: Queue;
+  board: Board;
+  controls: Controls;
+  config: BassetConfig;
+  harnesses: HarnessRegistry;
+  log: Logger;
+  clock: Clock;
+}
+
+export interface JobContext extends CoreContext {
+  job: JobRow;
+  params: Record<string, unknown>;
+  actor: string;             // job:<id>
+  signal: AbortSignal;
+}
+
+export interface JobResult { outcome: 'done' | 'nothing_found' | 'refused'; summary?: string }
+
+export interface JobHandler {
+  kind: string;
+  role?: Role;
+  /** false = registered so the kind is known, but not built yet (fails with a clear error). */
+  implemented: boolean;
+  /** Job-level timeout; defaults to the role's harness timeout, else 10 minutes. */
+  timeoutMs?(ctx: CoreContext, job: JobRow): number;
+  handle(job: JobRow, ctx: JobContext): Promise<JobResult>;
+}
+
+export class JobFailure extends Error {}

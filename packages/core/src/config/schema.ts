@@ -1,0 +1,190 @@
+// basset.yaml schema (technical design, "basset.yaml"). Unknown keys are an error everywhere.
+// Defaults follow the design's example; deployment-specific values (target, accounts) are required.
+import { z } from 'zod';
+
+const obj = z.strictObject;
+
+export const JOB_KINDS = ['map.explore', 'crawl.ui', 'crawl.notify', 'probe.timing', 'classify', 'fix',
+  'verify', 'revise', 'recheck', 'sync', 'guard', 'digest', 'housekeeping'] as const;
+export type JobKind = (typeof JOB_KINDS)[number];
+
+export const CLOCK_KINDS = ['map.explore', 'crawl.ui', 'crawl.notify', 'probe.timing', 'sync', 'guard',
+  'digest', 'housekeeping'] as const;
+
+export const CRAWL_MODES = ['functional', 'console', 'usability', 'visual'] as const;
+const LABELS = ['confirmed', 'flaky', 'unconfirmed'] as const;
+const roleKeys = ['explore', 'crawl_ui', 'crawl_notify', 'classify', 'fix', 'revise', 'review_pr'] as const;
+
+const pluginRef = obj({ plugin: z.string(), options: z.record(z.string(), z.unknown()).default({}) });
+const nullablePluginRef = obj({ plugin: z.string().nullable(), options: z.record(z.string(), z.unknown()).default({}) });
+
+const account = obj({
+  id: z.string(), role: z.string(), username: z.string(), password: z.string(),
+  email: z.string().optional(), phone: z.string().optional(), locale: z.string().default('en-US'),
+});
+
+const target = obj({
+  base_url: z.url(),
+  allowed_hosts: z.array(z.string()).min(1),
+  third_party_hosts: z.array(z.string()).default([]),
+  auth: pluginRef,
+  accounts: z.array(account).min(1),
+  denylist: obj({
+    selectors: z.array(z.string()).default(['[data-danger]']),
+    routes: z.array(z.string()).default([]),
+  }).prefault({}),
+  expected_status: z.record(z.string(), z.array(z.number().int())).default({}),
+});
+
+const discovery = obj({
+  sitemap: z.string().default('auto'),               // auto | off | <url>
+  route_sources: z.array(z.string()).default([]),
+  seeds: z.array(z.string()).default(['/']),
+  pinned_flows: z.array(obj({ id: z.string(), task: z.string(), start: z.string() })).default([]),
+  explore: obj({ max_depth: z.number().int().positive().default(4), max_pages: z.number().int().positive().default(500) }).prefault({}),
+}).prefault({});
+
+const crawl = obj({
+  surfaces: z.array(obj({ id: z.string(), routes: z.array(z.string()), runs_per_day: z.number().int().nonnegative() }))
+    .default([{ id: 'app', routes: ['/**'], runs_per_day: 2 }]),
+  modes: z.array(z.enum(CRAWL_MODES)).default([...CRAWL_MODES]),
+  steps_per_run: z.number().int().positive().default(40),
+  viewports: z.array(obj({ w: z.number().int().positive(), h: z.number().int().positive() }))
+    .default([{ w: 1280, h: 800 }, { w: 375, h: 812 }]),
+  replays: z.number().int().nonnegative().default(3),
+  triage_min_label: z.enum(LABELS).default('confirmed'),
+  ignore: obj({
+    console: z.array(z.string()).default(['ResizeObserver loop']),
+    network_hosts: z.array(z.string()).default([]),
+  }).prefault({}),
+}).prefault({});
+
+const notifications = obj({
+  enabled: z.boolean().default(false),
+  sink: obj({ email: z.string().nullable().default(null), sms: z.string().nullable().default(null) }).prefault({}),
+  sink_allowlist: obj({
+    email_domains: z.array(z.string()).default([]),
+    phone_numbers: z.array(z.string()).default([]),
+  }).prefault({}),
+  trigger: obj({ plugin: z.string().nullable().default(null) }).prefault({}),
+  flows: z.array(obj({
+    id: z.string(), via: z.enum(['ui', 'trigger']), task: z.string(),
+    expect: z.array(obj({ channel: z.enum(['email', 'sms']), template: z.string(), within_s: z.number().int().positive() })),
+  })).default([]),
+}).prefault({});
+
+const roleHarness = obj({ harness: z.string(), model: z.string().default('default') });
+
+const harness = obj({
+  default: z.string().default('claude-code'),
+  roles: z.partialRecord(z.enum(roleKeys), roleHarness).default({}),
+  models: z.record(z.string(), z.record(z.string(), z.string().nullable())).default({}),
+  timeout_s: z.partialRecord(z.enum(roleKeys), z.number().int().positive())
+    .default({ explore: 120, crawl_ui: 900, crawl_notify: 300, classify: 180, fix: 2700 }),
+}).prefault({});
+
+const reviewPr = obj({
+  enabled: z.boolean().default(false),               // OPEN: optional AI PR reviewer
+  harness: z.string().nullable().default(null),
+  model: z.string().nullable().default(null),
+}).prefault({});
+
+const fix = obj({
+  repo: obj({ url: z.string(), default_branch: z.string().default('main'), workdir_setup: z.string().nullable().default(null) }),
+  test_cmd: z.string(),
+  test_globs: z.array(z.string()).default(['**/*.{test,spec}.*', '**/test_*.py', '**/*_test.go']),
+  single_test_cmd: z.string(),
+  forbidden_paths: z.array(z.string()).default(['.github/**', 'infra/**', '**/migrations/**', '**/*.env*']),
+  max_changed_lines: z.number().int().positive().default(200),
+  max_open_prs: z.number().int().nonnegative().default(5),
+  per_hour: z.number().int().nonnegative().default(1),
+  revision_rounds: z.number().int().nonnegative().default(1),
+  preview_url_template: z.string().nullable().default(null),
+});
+
+const cron = z.string().nullable();
+const schedule = obj({
+  tz: z.string().default('UTC'),
+  'crawl.ui': cron.default('0 9,15 * * 1-5'),
+  'crawl.notify': cron.default('30 9 * * 1-5'),
+  'probe.timing': cron.default('0 10 * * 1-5'),
+  'map.explore': cron.default('0 6 * * 1'),
+  sync: cron.default('*/5 * * * *'),
+  guard: cron.default('0 * * * *'),
+  digest: cron.default('0 17 * * 1-5'),
+  housekeeping: cron.default('0 3 * * *'),
+  queue_poll_s: z.number().positive().default(30),
+}).prefault({});
+
+const concurrency = z.partialRecord(z.enum(JOB_KINDS), z.number().int().nonnegative()).default({
+  'crawl.ui': 2, 'crawl.notify': 1, 'probe.timing': 1, classify: 2, fix: 1,
+  verify: 1, revise: 1, recheck: 1, 'map.explore': 1,
+});
+
+const limits = obj({
+  daily_spend_usd: z.number().nonnegative().default(25),
+  per_job_spend_usd: z.partialRecord(z.enum(roleKeys), z.number().nonnegative())
+    .default({ crawl_ui: 1.5, classify: 0.3, fix: 5 }),
+  precision_pause_below: z.number().min(0).max(1).default(0.5),
+  evidence_retention_days: z.number().int().positive().default(30),   // OPEN question 11
+}).prefault({});
+
+const board = obj({
+  tracker: z.string().default('tracker-local'),
+  tracker_options: z.record(z.string(), z.unknown()).default({}),
+  state_map: z.record(z.string(), z.enum(['new', 'triage', 'ready_to_fix', 'fixing', 'verifying',
+    'in_review', 'needs_human', 'merged', 'archived', 'wont_fix'])).default({}),
+}).prefault({});
+
+const productContext = obj({
+  what_good_looks_like: z.string().nullable().default(null),
+  known_quirks: z.string().nullable().default(null),
+  needs_design_call: z.string().nullable().default(null),
+}).prefault({});
+
+const sandbox = obj({
+  runtime: z.literal('docker').default('docker'),
+  image_prefix: z.string().default('basset'),
+  network: z.literal('per-role').default('per-role'),
+  cpus: z.number().positive().default(2),
+  memory_mb: z.number().int().positive().default(4096),
+}).prefault({});
+
+export const configSchema = obj({
+  version: z.literal(1),
+  name: z.string().min(1),                           // deployment name, appears in tickets and logs
+  db: z.string().default('./basset.db'),
+  plugins: z.array(z.string()).default(['@basset/plugins-oss']),
+  target,
+  discovery,
+  crawl,
+  notifications,
+  harness,
+  review_pr: reviewPr,
+  fix: fix.nullable().default(null),
+  schedule,
+  concurrency,
+  limits,
+  board,
+  code_host: pluginRef.nullable().default(null),
+  notifier: pluginRef.default({ plugin: 'notifier-console', options: {} }),
+  evidence: pluginRef.default({ plugin: 'evidence-local', options: { dir: './evidence' } }),
+  release_hook: nullablePluginRef.nullable().default(null),
+  product_context: productContext,
+  sandbox,
+  plugins_network: z.record(z.string(), z.array(z.string())).default({}),
+  production_hosts: z.array(z.string()).default([]),
+  allow_production: z.boolean().default(false),
+  review_ui: obj({ port: z.number().int().positive().default(4317) }).prefault({}),
+});
+
+export type BassetConfig = z.output<typeof configSchema>;
+export type BassetConfigInput = z.input<typeof configSchema>;
+
+/** JSON Schema for editor completion (`basset config schema`). */
+export function configJsonSchema(): Record<string, unknown> {
+  return {
+    ...z.toJSONSchema(configSchema, { io: 'input', unrepresentable: 'any' }),
+    title: 'basset.yaml',
+  } as Record<string, unknown>;
+}

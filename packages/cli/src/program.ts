@@ -1,0 +1,290 @@
+// The `basset` command line. Exit codes: 0 success, 1 user error, 2 config invalid,
+// 3 paused or killed, 4 job failed.
+import { userInfo } from 'node:os';
+import { Command, CommanderError } from 'commander';
+import {
+  assertSafeTarget, BassetError, configJsonSchema, createContext, CRAWL_MODES, defaultRegistry, JobFailedError,
+  loadConfig, PausedError, startDaemon, tick, UserError, WorkerPool, type CoreContext, type JobRow,
+  type JobRegistry, type LoadedConfig,
+} from '@basset/core';
+
+export interface Io {
+  out(s: string): void;
+  err(s: string): void;
+}
+
+export const processIo: Io = {
+  out: (s) => process.stdout.write(s.endsWith('\n') ? s : s + '\n'),
+  err: (s) => process.stderr.write(s.endsWith('\n') ? s : s + '\n'),
+};
+
+interface GlobalOpts { config: string; json?: boolean; as?: string }
+
+const TERMINAL = new Set(['done', 'failed', 'dead', 'cancelled']);
+
+function osUser(): string {
+  try { return userInfo().username || 'unknown'; } catch { return process.env.USER ?? 'unknown'; }
+}
+
+function parseParam(value: string, acc: Record<string, unknown>): Record<string, unknown> {
+  const i = value.indexOf('=');
+  if (i <= 0) throw new UserError(`--param expects key=value, got '${value}'`);
+  const k = value.slice(0, i); const raw = value.slice(i + 1);
+  let v: unknown = raw;
+  try { v = JSON.parse(raw); } catch { /* keep as string */ }
+  return { ...acc, [k]: v };
+}
+
+function table(rows: Record<string, unknown>[], cols: string[]): string {
+  if (!rows.length) return '(none)';
+  const cell = (v: unknown) => (v === null || v === undefined ? '-' : String(v));
+  const widths = cols.map((c) => Math.max(c.length, ...rows.map((r) => cell(r[c]).length)));
+  const line = (vals: string[]) => vals.map((v, i) => v.padEnd(widths[i]!)).join('  ').trimEnd();
+  return [line(cols), ...rows.map((r) => line(cols.map((c) => cell(r[c]))))].join('\n');
+}
+
+export interface ProgramDeps {
+  io?: Io;
+  registry?: () => JobRegistry;
+  /** Override context creation (tests). */
+  context?: (loaded: LoadedConfig) => CoreContext;
+}
+
+export function buildProgram(deps: ProgramDeps = {}): Command {
+  const io = deps.io ?? processIo;
+  const program = new Command('basset')
+    .description('Hunts customer-visible UI and notification bugs, files them with proof, drafts fixes.')
+    .option('--config <path>', 'path to basset.yaml', './basset.yaml')
+    .option('--json', 'machine-readable output')
+    .option('--as <name>', 'record board changes as human:<name> instead of the OS user')
+    .exitOverride()
+    .configureOutput({ writeOut: (s) => io.out(s), writeErr: (s) => io.err(s) })
+    .showHelpAfterError();
+
+  const g = (): GlobalOpts => program.opts<GlobalOpts>();
+  const human = () => `human:${g().as ?? osUser()}`;
+  const emit = (data: unknown, text: () => string) => io.out(g().json ? JSON.stringify(data, null, 2) : text());
+  const registry = deps.registry ?? defaultRegistry;
+
+  const withContext = async <T>(fn: (ctx: CoreContext, loaded: LoadedConfig) => Promise<T> | T): Promise<T> => {
+    const loaded = loadConfig(g().config);
+    const ctx = deps.context ? deps.context(loaded) : createContext(loaded.config, { secrets: loaded.secrets });
+    try {
+      return await fn(ctx, loaded);
+    } finally {
+      ctx.db.close();
+    }
+  };
+
+  program.command('init')
+    .description('Validate config, create basset.db, run migrations, print next steps')
+    .action(() => withContext((ctx, loaded) => {
+      assertSafeTarget(ctx.config);
+      const versions = ctx.db.appliedVersions();
+      emit({ config: loaded.path, db: ctx.db.path, migrations: versions }, () => [
+        `config   ${loaded.path} (valid)`,
+        `database ${ctx.db.path} (migrations ${versions.join(', ')})`,
+        '',
+        'Plugin health checks and discovery (sitemap, route sources, seeds, explore) arrive in M3.',
+        'Next steps:',
+        '  basset run echo --wait     check the queue and workers end to end',
+        '  basset daemon              run the scheduler and workers',
+      ].join('\n'));
+    }));
+
+  const config = program.command('config').description('Config utilities');
+  config.command('schema')
+    .description('Print the JSON Schema for basset.yaml')
+    .action(() => io.out(JSON.stringify(configJsonSchema(), null, 2)));
+
+  program.command('daemon')
+    .description('Run the scheduler and workers until stopped (SIGTERM drains)')
+    .action(() => withContext(async (ctx) => {
+      assertSafeTarget(ctx.config);
+      const d = startDaemon(ctx, registry());
+      io.err(`basset daemon running (pid ${process.pid}); SIGTERM or Ctrl-C to drain and stop`);
+      const onSignal = () => { io.err('draining: no new claims, waiting for running jobs'); void d.stop(); };
+      process.once('SIGTERM', onSignal);
+      process.once('SIGINT', onSignal);
+      await d.stopped;
+      process.off('SIGTERM', onSignal);
+      process.off('SIGINT', onSignal);
+    }));
+
+  program.command('tick')
+    .description('Enqueue due clock jobs and queue work, drain the queue, exit')
+    .option('--max-seconds <n>', 'stop after this many seconds', (v) => Number(v))
+    .action((opts: { maxSeconds?: number }) => withContext(async (ctx) => {
+      assertSafeTarget(ctx.config);
+      const r = await tick(ctx, registry(), { maxSeconds: opts.maxSeconds });
+      emit(r, () => `tick: ${r.clock} clock job(s) enqueued, ${r.queued} queue job(s) enqueued, ran ${r.ranMs} ms`);
+    }));
+
+  program.command('run <kind>')
+    .description('Enqueue one job; with --wait, stream its log and exit with its outcome')
+    .option('--subject <s>', 'job subject (ticket, pr, route or surface id)')
+    .option('--param <k=v>', 'job parameter (repeatable)', parseParam, {})
+    .option('--priority <n>', 'claim priority', (v) => Number(v), 0)
+    .option('--wait', 'wait for the job and exit with its outcome')
+    .action((kind: string, opts: { subject?: string; param: Record<string, unknown>; priority: number; wait?: boolean }) =>
+      withContext(async (ctx) => {
+        const reg = registry();
+        if (!reg.get(kind)) throw new UserError(`Unknown job kind '${kind}' (known: ${reg.kinds().join(', ')})`);
+        const blocked = ctx.controls.blocked(kind);
+        if (blocked) throw new PausedError(`Not enqueued: ${blocked}`);
+        const { job, created } = ctx.queue.enqueue({ kind, subject: opts.subject ?? null, params: opts.param,
+          priority: opts.priority, createdBy: `cli:${g().as ?? osUser()}` });
+        if (!opts.wait) {
+          emit({ job, created }, () => `${created ? 'enqueued' : 'already active'} ${job.kind} ${job.id}`);
+          return;
+        }
+        io.err(`${created ? 'enqueued' : 'waiting on active'} ${job.kind} ${job.id}`);
+        const final = await waitForJob(ctx, reg, job, io);
+        emit({ job: final }, () => `${final.kind} ${final.id}: ${final.state}${final.error ? ` (${final.error})` : ''}`);
+        if (final.state === 'cancelled') throw new PausedError(`job ${final.id} was cancelled`);
+        if (final.state !== 'done') throw new JobFailedError(`job ${final.id} failed: ${final.error ?? final.state}`);
+      }));
+
+  program.command('jobs')
+    .description('List jobs')
+    .option('--state <s>').option('--kind <k>')
+    .action((opts: { state?: string; kind?: string }) => withContext((ctx) => {
+      const rows = ctx.db.repos.jobs.list(opts);
+      emit(rows, () => table(rows as never, ['id', 'kind', 'subject', 'state', 'attempts', 'not_before', 'error']));
+    }));
+
+  program.command('inspect <type> <id>')
+    .description('Show a job, run, ticket or pr with its runs, evidence and events')
+    .action((type: string, id: string) => withContext((ctx) => {
+      const r = ctx.db.repos;
+      let data: Record<string, unknown>;
+      switch (type) {
+        case 'job': {
+          const job = r.jobs.get(id); if (!job) throw new UserError(`No job ${id}`);
+          const runs = r.runs.byJob(id);
+          data = { job, runs, evidence: runs.flatMap((x) => r.evidence.byRun(x.id)) };
+          break;
+        }
+        case 'run': {
+          const run = r.runs.get(id); if (!run) throw new UserError(`No run ${id}`);
+          data = { run, evidence: r.evidence.byRun(id), transcript: run.transcript_uri };
+          break;
+        }
+        case 'ticket': {
+          const ticket = r.tickets.get(id); if (!ticket) throw new UserError(`No ticket ${id}`);
+          data = { ticket, events: r.tickets.events(id), verdicts: r.tickets.verdicts(id),
+            prs: r.prs.list().filter((p) => p.ticket_id === id) };
+          break;
+        }
+        case 'pr': {
+          const pr = r.prs.get(id); if (!pr) throw new UserError(`No pr ${id}`);
+          data = { pr, verifications: ctx.db.all('SELECT * FROM verifications WHERE pr_id = :id ORDER BY created_at', { id }) };
+          break;
+        }
+        default: throw new UserError(`inspect expects job, run, ticket or pr (got '${type}')`);
+      }
+      io.out(JSON.stringify(data, null, 2));
+    }));
+
+  program.command('tickets')
+    .description('List tickets')
+    .option('--state <s>')
+    .action((opts: { state?: string }) => withContext((ctx) => {
+      const rows = ctx.db.repos.tickets.list(opts);
+      emit(rows, () => table(rows as never, ['id', 'state', 'severity', 'surface', 'title']));
+    }));
+
+  program.command('ticket <id> <action> [other]')
+    .description('Gate 1 actions: approve | reject | wontfix | dup <other> | reopen')
+    .option('--reason <r>', 'why (required for reject)')
+    .action((id: string, action: string, other: string | undefined, opts: { reason?: string }) => withContext((ctx) => {
+      const actor = human();
+      let t;
+      switch (action) {
+        case 'approve': case 'reject': case 'wontfix':
+          t = ctx.board.decide(id, action, { actor, reason: opts.reason ?? null }); break;
+        case 'dup':
+          if (!other) throw new UserError('usage: basset ticket <id> dup <other>');
+          t = ctx.board.decide(id, 'dup', { actor, reason: opts.reason ?? null, duplicateOf: other }); break;
+        case 'reopen':
+          t = ctx.board.reopen(id, actor, opts.reason ?? null); break;
+        default:
+          throw new UserError(`Unknown ticket action '${action}' (approve, reject, wontfix, dup, reopen)`);
+      }
+      emit(t, () => `${t.id} -> ${t.state}`);
+    }));
+
+  const pauseTarget = (ctx: CoreContext, target?: string) => {
+    if (!target) return undefined;
+    if (registry().get(target)) return { kind: target };
+    if ((CRAWL_MODES as readonly string[]).includes(target) || ctx.config.crawl.modes.includes(target as never)) {
+      return { mode: target };
+    }
+    throw new UserError(`'${target}' is neither a job kind nor a crawler mode`);
+  };
+
+  program.command('pause [target]')
+    .description('Pause everything, one job kind, or one crawler mode')
+    .action((target?: string) => withContext((ctx) => {
+      const s = ctx.controls.pause(pauseTarget(ctx, target), human());
+      emit(s, () => `paused: ${s.all ? 'everything' : [...s.kinds, ...s.modes.map((m) => `mode:${m}`)].join(', ')}`);
+    }));
+
+  program.command('resume [target]')
+    .description('Resume everything (also clears the kill switch), one job kind, or one crawler mode')
+    .action((target?: string) => withContext((ctx) => {
+      const s = ctx.controls.resume(pauseTarget(ctx, target), human());
+      const rest = [...(s.all ? ['everything'] : []), ...s.kinds, ...s.modes.map((m) => `mode:${m}`)];
+      emit(s, () => (rest.length ? `still paused: ${rest.join(', ')}` : 'resumed'));
+    }));
+
+  program.command('kill')
+    .description('Set the kill switch: cancel queued jobs, stop claims, SIGTERM running jobs')
+    .action(() => withContext((ctx) => {
+      ctx.controls.kill(human());
+      const n = ctx.queue.cancelQueued('kill switch');
+      emit({ cancelled: n }, () => `kill switch set; ${n} queued job(s) cancelled. Running jobs stop within one poll. ` +
+        '`basset resume` clears it.');
+    }));
+
+  return program;
+}
+
+/** Waits for a job: polls if a live daemon will run it, else runs a worker for its kind here. */
+async function waitForJob(ctx: CoreContext, reg: JobRegistry, job: JobRow, io: Io): Promise<JobRow> {
+  const finished = (j: JobRow | undefined) =>
+    !j || TERMINAL.has(j.state) || (j.state === 'queued' && j.attempts > 0 && j.error !== null);
+  const current = () => ctx.db.repos.jobs.get(job.id);
+  if (ctx.controls.isLive(ctx.controls.lock())) {
+    let last = '';
+    while (!finished(current())) {
+      const s = current()!.state;
+      if (s !== last) { io.err(`${job.id}: ${s}`); last = s; }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  } else {
+    const pool = new WorkerPool(ctx, reg, { kinds: [job.kind], pollMs: 100 });
+    await pool.run({ until: () => finished(current()), stopWhenIdle: true });
+    await pool.drain();
+  }
+  return current()!;
+}
+
+export async function main(argv: string[], deps: ProgramDeps = {}): Promise<number> {
+  const io = deps.io ?? processIo;
+  const program = buildProgram(deps);
+  try {
+    await program.parseAsync(argv, { from: 'user' });
+    return 0;
+  } catch (err) {
+    if (err instanceof CommanderError) {
+      return err.code === 'commander.helpDisplayed' || err.code === 'commander.version' || err.exitCode === 0 ? 0 : 1;
+    }
+    if (err instanceof BassetError) {
+      io.err(`basset: ${err.message}`);
+      return err.exitCode;
+    }
+    io.err(`basset: ${(err as Error)?.stack ?? String(err)}`);
+    return 1;
+  }
+}
