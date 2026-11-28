@@ -21,16 +21,22 @@ export class ClaudeCodeAdapter extends BaseAdapter {
   }
 
   async health() {
+    let version: string;
     try {
-      const version = execFileSync(this.bin, ['--version'], { encoding: 'utf8', timeout: 20_000 }).trim();
-      const status = JSON.parse(execFileSync(this.bin, ['auth', 'status'], { encoding: 'utf8', timeout: 20_000 })) as
-        { loggedIn?: boolean; authMethod?: string };
-      const keyed = Boolean(process.env.ANTHROPIC_API_KEY);
-      const ok = Boolean(status.loggedIn) || keyed;
-      return { ok, version, detail: ok ? `authenticated (${status.authMethod ?? 'api key'})` : 'not logged in' };
+      version = execFileSync(this.bin, ['--version'], { encoding: 'utf8', timeout: 20_000 }).trim();
     } catch (e) {
       return { ok: false, detail: `claude CLI unavailable: ${(e as Error).message.split('\n')[0]}` };
     }
+    if (process.env.ANTHROPIC_API_KEY) return { ok: true, version, detail: 'ANTHROPIC_API_KEY in environment' };
+    let out = '';
+    try {
+      out = execFileSync(this.bin, ['auth', 'status'], { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) { out = String((e as { stdout?: string }).stdout ?? ''); }   // exits non-zero when signed out
+    let status: { loggedIn?: boolean; authMethod?: string } = {};
+    try { status = JSON.parse(out) as typeof status; } catch { /* not JSON */ }
+    return status.loggedIn
+      ? { ok: true, version, detail: `authenticated (${status.authMethod ?? 'login'})` }
+      : { ok: false, version, detail: 'not logged in (set ANTHROPIC_API_KEY or run claude auth login)' };
   }
 
   protected prepare(spec: JobSpec, dir: string): PreparedFiles {
