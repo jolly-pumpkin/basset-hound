@@ -22,7 +22,7 @@
     "test:node": "NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run",
     "test:demo": "bun --cwd fixtures/demo-app run test",
     "check:hygiene": "bun scripts/hygiene.ts",
-    "test:browser": "bun test packages/browser/test/demo.test.ts packages/core/test/m3.demo.test.ts packages/core/test/m4.demo.test.ts",
+    "test:browser": "bun test packages/browser/test/demo.test.ts packages/core/test/m3.demo.test.ts packages/core/test/m4.demo.test.ts packages/core/test/m5.demo.test.ts packages/plugins-oss/test/sink-mailpit.test.ts",
     "fingerprints": "bun scripts/fingerprints.ts"
   },
   "devDependencies": {

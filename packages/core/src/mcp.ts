@@ -12,7 +12,7 @@ export type RunHandlers = Partial<Record<ToolName, ToolHandler>>;
 
 /** Milestones for tools whose backends are not built yet. */
 export const PENDING_TOOLS: Partial<Record<ToolName, string>> = {
-  'sink.messages': 'M5', 'repo.repro': 'M6',
+  'repo.repro': 'M6',
 };
 
 export interface McpHubOptions {

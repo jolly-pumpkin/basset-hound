@@ -18,6 +18,7 @@ export function reproDir(ctx: CoreContext): string {
 }
 
 export function assertionFor(f: FindingRow, replays: ReplayOutcome[]): ReproAssertion {
+  if (f.surface !== 'ui') return { kind: 'none', reason: 'a notification finding is re-checked by running its flow again (crawl.notify), not by a browser script' };
   const match = replays.find((r) => r.match)?.match ?? null;
   if (f.source === 'signal') {
     if (!match) return { kind: 'none', reason: 'no replay reproduced the signal' };

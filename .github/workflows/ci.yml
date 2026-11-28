@@ -60,8 +60,15 @@ jobs:
         working-directory: fixtures/demo-app
 
   browser:
-    name: signal collectors, probes, discovery, crawl.ui (demo app)
+    name: collectors, probes, discovery, crawl.ui, classify, notifications (demo app + Mailpit)
     runs-on: ubuntu-latest
+    services:
+      mailpit:
+        # Mailpit v1.33.1, pinned by digest (sink-mailpit's endpoints are confirmed against this version).
+        image: axllent/mailpit@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
+        ports:
+          - 1025:1025
+          - 8025:8025
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -77,11 +84,14 @@ jobs:
         working-directory: fixtures/demo-app
         run: |
           bun run build
-          (DEMO_TEST_ENDPOINTS=1 bun run start > /tmp/demo.log 2>&1 &)
+          # Email goes to Mailpit; SMS to Basset's SMS webhook (listening while crawl.notify runs).
+          (DEMO_TEST_ENDPOINTS=1 SMTP_URL=smtp://localhost:1025 SMS_WEBHOOK_URL=http://127.0.0.1:4318/sms bun run start > /tmp/demo.log 2>&1 &)
           for i in $(seq 1 60); do curl -sf http://localhost:3100/login > /dev/null && break; sleep 1; done
       - run: bun run test:browser
         env:
           BASSET_DEMO_URL: http://localhost:3100
+          BASSET_MAILPIT_URL: http://localhost:8025
+          BASSET_MAILPIT_SMTP: localhost:1025
           BASSET_LOG_LEVEL: warn
       - if: failure()
         run: tail -100 /tmp/demo.log

@@ -5,6 +5,10 @@
 // 19: Basset does not provision accounts).
 import { citedSelector, PROBE_KINDS, replaySteps, runProbe, type ProbeKind, type RawFinding, type Step } from '@basset/browser';
 import { openBrowserJob } from '../browser.ts';
+import { iso } from '../clock.ts';
+import { notifySinks, runFlow } from '../jobs/crawl-notify.ts';
+import { ensureSmsWebhook } from '../notify-runtime.ts';
+import { SMS_SINK } from '../sms-webhook.ts';
 import type { FindingRow } from '../db/rows.ts';
 import { fingerprint } from '../fingerprint.ts';
 import type { JobContext } from '../jobs/types.ts';
@@ -55,9 +59,27 @@ function accountFor(ctx: JobContext, f: FindingRow): string | null {
   return p.account ?? null;
 }
 
-/** The default stage 1: real replays in fresh browser contexts. */
+/**
+ * Notification findings replay by running their flow again (trigger, capture, checks; no model, no
+ * findings stored): present when the same check fingerprint recurs. AI notification findings get
+ * the new messages' text for the confirm judge.
+ */
+async function replayNotification(ctx: JobContext, f: FindingRow, n: number, runId: string): Promise<ReplayOutcome> {
+  const flowId = ctx.db.repos.runs.get(f.run_id)?.mode;
+  const flow = ctx.config.notifications.flows.find((x) => x.id === flowId);
+  const none = (note: string): ReplayOutcome => ({ present: f.source === 'ai' ? null : false, evidenceIds: [], console: [], network: [], dom: '', citedText: null, note, match: null });
+  if (!flow) return none(`no notification flow '${flowId ?? ''}' to replay`);
+  const sinks = await notifySinks(ctx);
+  if (sinks.smsId === SMS_SINK && flow.expect.some((e) => e.channel === 'sms')) await ensureSmsWebhook(ctx);
+  const r = await runFlow(ctx, flow, sinks, iso(), { store: false, ai: false, runId });
+  return { present: f.source === 'ai' ? null : r.fingerprints.includes(f.fingerprint ?? ''), evidenceIds: r.evidenceIds, console: [], network: [],
+    dom: r.texts.join('\n---\n').slice(0, 4000), citedText: null, note: `replay ${n} of flow ${flow.id}: ${r.messages} message(s)`, match: null };
+}
+
+/** The default stage 1: real replays in fresh browser contexts (notification findings re-run their flow). */
 export const browserStage1: Stage1Deps = {
   async replay(ctx, f, n, runId) {
+    if (f.surface !== 'ui') return replayNotification(ctx, f, n, runId);
     const bj = await openBrowserJob(ctx, { runId, actor: ctx.actor, accountId: accountFor(ctx, f), record: false });
     try {
       if (f.source === 'probe' && (PROBE_KINDS as readonly string[]).includes(f.kind)) {

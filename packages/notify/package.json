@@ -8,7 +8,12 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@basset/plugin-api": "workspace:*"
+    "@basset/plugin-api": "workspace:*",
+    "mailparser": "3.14.2",
+    "franc-min": "6.2.0"
   },
-  "private": false
+  "private": false,
+  "devDependencies": {
+    "@types/mailparser": "3.9.0"
+  }
 }

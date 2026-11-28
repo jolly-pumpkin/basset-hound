@@ -2,7 +2,7 @@
 
 Access is enforced by containers, network rules and credentials, never by prompts alone. Assume every agent can be prompt-injected by page content, emails or tickets. An injected agent must still be unable to reach anything outside its role.
 
-What is in place today (M4):
+What is in place today (M5):
 
 - **No secrets in config.** Secrets come from the environment through `${NAME}` references, and literal secrets are refused. The logger masks every loaded secret value and common token patterns before writing.
 - **Production guard.** Basset refuses to start against `production_hosts` unless `allow_production: true` is set.
@@ -32,6 +32,11 @@ What is in place today (M4):
   - Only a classify job may create a ticket, and only humans make Gate 1 decisions.
 - **Review UI** (`basset ui`) listens on 127.0.0.1 only, with no auth in v1. Decisions need the per-process form token, and posts from another origin are refused. Evidence is served with `nosniff` and a restrictive content security policy, and all page data is HTML-escaped.
 - **Repro scripts hold no secrets.** They read the base URL and a logged-in storage state from the environment. A typed value equal to an account password becomes `process.env.BASSET_ACCOUNT_PASSWORD`, and compilation fails if a password would appear in the script.
+- **Real recipients are refused.**
+  - `crawl.notify` checks every recipient of every flow against `notifications.sink_allowlist` before it triggers anything, and refuses the whole job with `REAL_RECIPIENT` on any miss.
+  - The SMS webhook listens on loopback by default and refuses (403, audited) any number outside the allowlist, storing nothing.
+  - The `crawl_notify` prompt also refuses on non-sink headers.
+- **Messages are untrusted.** Message HTML is rendered with JavaScript off and every request blocked except images from allowed hosts. A `crawl_notify` finding must quote words that are really in the message, and cite evidence its own run produced, or the core drops it. Links are resolved without cookies.
 - **Tracker mirrors cannot move tickets.** A tracker plugin only reports changes. The core applies a human move through `core/board`, refuses any move the board does not allow (and pushes the board's state back), and ignores the plugin's own account.
 
 Arriving later:

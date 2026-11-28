@@ -6,6 +6,8 @@ import { ulid } from './ids.ts';
 import type { JobRegistry } from './jobs/registry.ts';
 import type { CoreContext } from './jobs/types.ts';
 import { enqueueDueClockJobs, enqueueQueueWork } from './scheduler.ts';
+import { ensureSmsWebhook, stopSmsWebhook } from './notify-runtime.ts';
+import { SMS_SINK } from './sms-webhook.ts';
 import { WorkerPool, type PoolOptions } from './worker.ts';
 
 export interface TickResult { clock: number; queued: number; ranMs: number }
@@ -59,6 +61,11 @@ export function startDaemon(ctx: CoreContext, registry: JobRegistry,
   ctx.db.repos.audit.insert({ actor: owner, action: 'daemon.start', detail: { pid: process.pid } });
   const pool = new WorkerPool(ctx, registry, opts.pool);
   const stopSignal = new AbortController();
+  // The built-in SMS webhook lives in the daemon (design: "a small HTTP endpoint inside the daemon").
+  const n = ctx.config.notifications;
+  if (n.enabled && n.sink.sms === SMS_SINK) {
+    void ensureSmsWebhook(ctx).catch((err: unknown) => ctx.log.error({ err }, 'SMS webhook did not start'));
+  }
 
   const clockTimer = setInterval(() => {
     try { enqueueDueClockJobs(ctx, registry); } catch (err) { ctx.log.error({ err }, 'clock enqueue failed'); }
@@ -85,6 +92,7 @@ export function startDaemon(ctx: CoreContext, registry: JobRegistry,
         stopSignal.abort();
         await running;
         await pool.drain();
+        await stopSmsWebhook();
         ctx.controls.releaseLock(owner);
         ctx.db.repos.audit.insert({ actor: owner, action: 'daemon.stop' });
       })();

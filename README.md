@@ -9,8 +9,9 @@ An open-source, harness-agnostic loop that hunts customer-visible UI and notific
 > - M2: harness adapters, MCP server, sandboxes, prompts
 > - M3: discovery and UI crawling
 > - M4: classify, board, triage, metrics
+> - M5: notification hunting
 >
-> Notifications and the fixer land in M5 to M7. See `docs/` for what works today.
+> The fixer and operations land in M6 and M7. See `docs/` for what works today.
 
 ## Quick start (demo app)
 
@@ -26,6 +27,7 @@ bun run basset --config examples/basset.yaml init                # routes from s
 bun run basset --config examples/basset.yaml map review          # confirm routes, tasks and denylist proposals
 bun run basset --config examples/basset.yaml run probe.timing --wait   # timing probes on pinned flows (no model)
 bun run basset --config examples/basset.yaml run crawl.ui --wait       # one UI crawl (needs a harness CLI)
+bun run basset --config examples/basset.yaml run crawl.notify --wait   # notification flows (Mailpit at :8025; see docs/config.md)
 bun run basset --config examples/basset.yaml tick                # classify what the crawls found
 bun run basset --config examples/basset.yaml triage              # Gate 1 in the terminal...
 bun run basset --config examples/basset.yaml ui                  # ...or in the browser, on 127.0.0.1:4317
@@ -45,9 +47,9 @@ Common commands: `basset map list`, `basset prompts render <role>`, `basset harn
 | `packages/harness` | Harness adapters (claude-code, codex, FakeHarness), shared base behavior, Docker sandboxes |
 | `packages/mcp-server` | Basset's MCP server: role tokens, every tool call audited |
 | `packages/browser` | Playwright contexts, allowlist/denylist guard, signal collectors, timing probes |
-| `packages/plugins-oss` | evidence-local, auth-form-login and tracker-github so far |
+| `packages/plugins-oss` | evidence-local, auth-form-login, tracker-github and sink-mailpit so far |
 | `packages/review-ui` | The review UI (`basset ui`): Gate 1 with evidence inline, Hono on 127.0.0.1 |
-| `packages/notify` | Scaffolded; built in M5 |
+| `packages/notify` | Message parsing and the deterministic notification checks |
 | `prompts/` | Role prompts and result schemas, copied from the prompt templates doc |
 | `conformance/` | Harness conformance cases H1 to H8, H11 and M4D (three days on the demo app) |
 | `docker/` | Per-role sandbox images and the egress proxy |

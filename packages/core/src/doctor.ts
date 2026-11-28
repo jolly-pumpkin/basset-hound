@@ -3,7 +3,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { HarnessRegistry } from '@basset/harness';
-import type { PluginKind } from '@basset/plugin-api';
+import type { MessageSink, PluginKind } from '@basset/plugin-api';
+import { createServer } from 'node:net';
+import { SMS_SINK } from './sms-webhook.ts';
 import type { BassetConfig } from './config/schema.ts';
 import type { Db } from './db/index.ts';
 import { PluginRegistry } from './plugins.ts';
@@ -16,7 +18,7 @@ export interface Check { name: string; status: CheckStatus; detail: string }
 /** Plugins named in the design that are not built yet, and the milestone they land in. */
 export const UNBUILT_PLUGINS: Record<string, string> = {
   'notifier-console': 'a later milestone', 'notifier-webhook': 'a later milestone',
-  'sink-mailpit': 'M5', 'sink-sms-webhook': 'M5', 'codehost-github': 'M6',
+  'codehost-github': 'M6',
   'routes-openapi': 'a later milestone', 'routes-nextjs': 'a later milestone',
 };
 
@@ -91,9 +93,22 @@ export async function doctor(d: DoctorDeps): Promise<Check[]> {
     add('docker', 'fail', `Docker daemon not reachable: ${(e as Error).message.split('\n')[0]}`);
   }
 
-  // Sinks.
+  // Sinks: reachable, and the built-in SMS webhook can listen (or a daemon already does).
   if (!config.notifications.enabled) add('sinks', 'ok', 'notifications disabled');
-  else add('sinks', 'warn', `sink reachability checks land in M5 (email: ${config.notifications.sink.email ?? 'none'}, sms: ${config.notifications.sink.sms ?? 'none'})`);
+  else {
+    const n = config.notifications;
+    for (const [channel, id] of [['email', n.sink.email], ['sms', n.sink.sms]] as const) {
+      const name = `sink ${channel}`;
+      if (!id) { add(name, n.flows.some((f) => f.expect.some((e) => e.channel === channel)) ? 'fail' : 'ok', 'not configured'); continue; }
+      if (id === SMS_SINK) { add(name, ...await smsWebhookStatus(n.sms_webhook)); continue; }
+      if (!plugins.has('messageSink', id)) { add(name, 'fail', `no installed plugin provides ${id}`); continue; }
+      try {
+        const sink = await plugins.create('messageSink', id, n.sink_options[id] ?? {}) as MessageSink & { info?: () => Promise<{ version: string }> };
+        if (sink.info) add(name, 'ok', `${id} reachable (${(await sink.info()).version})`);
+        else { await sink.list({ since: new Date(), channel }); add(name, 'ok', `${id} reachable`); }
+      } catch (e) { add(name, 'fail', `${id} not reachable: ${(e as Error).message}`); }
+    }
+  }
 
   // Allowlists.
   const base = new URL(config.target.base_url);
@@ -113,4 +128,18 @@ export async function doctor(d: DoctorDeps): Promise<Check[]> {
     add('recipient allowlist', n ? 'ok' : 'fail', n ? `${sa.email_domains.join(', ')} ${sa.phone_numbers.join(', ')}`.trim() : 'sink_allowlist is empty');
   }
   return out;
+}
+
+/** The built-in SMS webhook: a daemon already serving it, or a free port to listen on. */
+export async function smsWebhookStatus(w: { host: string; port: number }): Promise<['ok' | 'warn' | 'fail', string]> {
+  const url = `http://${w.host}:${w.port}/sms`;
+  const up = await fetch(`${url}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false);
+  if (up) return ['ok', `${SMS_SINK} answering on ${url}`];
+  const free = await new Promise<boolean>((resolve) => {
+    const srv = createServer();
+    srv.once('error', () => resolve(false));
+    srv.listen(w.port, w.host, () => srv.close(() => resolve(true)));
+  });
+  return free ? ['ok', `${SMS_SINK} can listen on ${url} (it starts with the daemon or crawl.notify)`]
+    : ['fail', `port ${w.port} on ${w.host} is taken by something that is not Basset's SMS webhook`];
 }

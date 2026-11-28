@@ -207,7 +207,8 @@ export async function classifyOne(ctx: JobContext, deps: Stage1Deps, id: string)
     if (f.fingerprint) { db.repos.fingerprints.record(f.fingerprint, f.id); db.repos.fingerprints.setTicket(f.fingerprint, ticket.id); }
     ticket = board.transition(ticket.id, to, ctx.actor, why.slice(0, 1000));
   });
-  if (label === 'confirmed' && to !== 'archived') {
+  // Repro scripts are browser scripts: notification findings are re-checked by running their flow.
+  if (label === 'confirmed' && to !== 'archived' && f.surface === 'ui') {
     try {
       const r = writeRepro(ctx, ticket.id, f, replays);
       db.repos.tickets.setReproScript(ticket.id, r.path);

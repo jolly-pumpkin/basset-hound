@@ -1,4 +1,4 @@
-# Architecture (as built through M4)
+# Architecture (as built through M5)
 
 **Rule:** deterministic code decides; models only propose. Only `@basset/harness` may call a model or a coding agent.
 
@@ -154,6 +154,46 @@ The MCP `board.candidates` tool serves the same candidate picker. `{{verdicts.re
 
 **Contract suites.** `@basset/plugin-api/testing` exports `describeTrackerContract` and `describeMessageSinkContract`. Plugin authors run them in their own CI with Vitest (a peer dependency of that entry point only).
 
+## Notification hunting (M5)
+
+**Sinks.** `sink-mailpit` (`plugins-oss`) reads Mailpit's REST API. Its endpoints are confirmed against Mailpit v1.33.1, the version CI pins by digest: info, search by recipient, the message, raw source, and delete by search.
+
+The built-in `sink-sms-webhook` (`core/sms-webhook.ts`) is `POST /sms` with JSON `{to, from, body}`:
+- It listens on `notifications.sms_webhook` (127.0.0.1:4318 by default), in the daemon and in any process that runs `crawl.notify` (`notify-runtime.ts`).
+- It stores the raw JSON through the evidence store, plus a `messages` row.
+- A recipient outside `sink_allowlist.phone_numbers` is refused (403, audited `sms.refused`) and nothing is stored.
+- Its `clear()` does not delete anything; it records a cut-off per number.
+
+Both sinks pass `describeMessageSinkContract`.
+
+**crawl.notify** (`core/jobs/crawl-notify.ts`):
+1. Before any trigger, every recipient of every selected flow must be a sink address (email domain or phone number in `sink_allowlist`). Otherwise the job ends `refused` with `REAL_RECIPIENT`, audited, having done nothing.
+2. Each flow then:
+   - clears the sink for its account;
+   - opts the account out when `opt_out_first` is set;
+   - triggers through the UI (the flow's steps, replayed through the Guard, with `{{account.email}}`-style placeholders) or the `EventTrigger` plugin;
+   - polls the sinks until every expected template has arrived and nothing new came for `settle_s`, or `within_s` passes.
+3. Every captured message is stored as `message` evidence and a `messages` row.
+4. `@basset/notify` parses the messages (mailparser for MIME) and runs the eight checks. Each failed check is a `signal` finding fingerprinted by template + check, with the flow's start page as its route.
+   - A message's template comes from `template_header` (default `X-Template`). An SMS has no headers, so it takes the flow's only expected template on that channel.
+5. Each HTML part is rendered in a page with no JavaScript, where only images from allowed hosts may load. It is captured at 1280 px, at 375 px, and in dark mode at 1280 px (`@basset/browser` `renderMessageHtml`); these are `render` evidence.
+6. `crawl_notify` runs once per message, with the `<inputs>` block built from the template's own tags. The core drops an AI finding (audited `finding.dropped`) whose quote is not in the message, or whose evidence IDs this run did not produce. The MCP `sink.messages` tool returns an account's messages since the job started.
+7. The opt-out is undone at the end.
+
+**The checks** (`packages/notify/src/checks.ts`):
+- `missing_within_window`: an expected template that did not arrive. Not applied when the account opted out.
+- `duplicate_send`: more than one of a template for one trigger.
+- `sent_after_opt_out`: an expected marketing message arrived after `opt_out_first`.
+- `raw_template_tag`: `{{`, `}}`, `%s`, `null`, `undefined`, `NaN` or `[object Object]` in the subject, text or HTML text.
+- `broken_link`: every link resolved without cookies, following redirects. Non-2xx, unreachable, or a host outside `allowed_hosts` is broken.
+- `missing_unsubscribe`: a template marked `marketing` with no `List-Unsubscribe` header and no unsubscribe link.
+- `wrong_locale`: franc on the text, against the account locale's language. Short English often scores a near tie with French or Portuguese, so this fires only on at least 60 detectable characters, when the account's language scores at most 0.85 of the top language.
+- `sms_segments`: UCS-2 text that needs more segments than the same text would as GSM-7 without its non-GSM characters.
+
+**Classify** replays a notification finding by running its flow again with no model and no findings stored (`runFlow` with `store: false, ai: false`). It is present when the same check fingerprint recurs. Notification findings get no repro script; their flow is the repro.
+
+**`basset doctor`** checks sink reachability: Mailpit's version from `/api/v1/info`, and for the SMS webhook either a daemon answering `/sms/health` or a free port.
+
 ## Design addenda
 
 These are decisions on gaps or contradictions between the design docs. The project owner made each one.
@@ -177,10 +217,12 @@ These are decisions on gaps or contradictions between the design docs. The proje
     - Every PR runs three simulated days on the demo app (frozen clock): discovery, then each day one `crawl.ui` per crawlable route, `probe.timing`, and classify. Model roles are stand-ins: a generic scripted crawler that fills and submits forms and files no AI findings, a judge that says present, and dedupe that promotes. This proves the pipeline, not model judgment.
     - Conformance case M4D runs the same scenario with real models, on the manual conformance workflow. It reports blocked without signed-in CLIs or the demo app.
     - Each day must bring at least 80% of the planted UI bugs to `triage`, and no finding on a decoy route may reach a ticket unless it is a planted bug.
-14. **Notification flows** (M5) gain optional fields; see the M5 section once built.
+14. **Notification flows** gain optional fields:
+    - Per flow: `account`, `start` (also the findings' route), `steps` (navigate, click, type, select, press, check, uncheck; replayed through the Guard), `params` (for an EventTrigger), `opt_out_first`, and `expect[].marketing`.
+    - At the notifications level: `template_header` (how a message names its template), `settle_s`, and `opt_out: {steps, undo_steps}` (how to unsubscribe an account and undo it).
 15. **Scout.** The design's M3 scout (capability probe, scout agent, facts, `{{notes.environment}}`) is not built yet; it is an outstanding M3 item. The design's M5 line "scout records and verifies notification facts" depends on it and is skipped for now.
-16. **Demo app** (M5) gains a planted `missing_within_window` bug.
-17. **Sink config** (M5): `notifications.sink_options` and `notifications.sms_webhook`.
+16. **Demo app** gains a planted `missing_within_window` bug: "Send me a data export" on `/settings/account` says it sent the email but sends nothing. `team_invite` is its negative case. A failed SMS webhook post no longer fails the demo's request; the message stays in the demo's outbox.
+17. **Sink config.** `notifications.sink_options` holds options per sink plugin; `sink-mailpit` takes `{url}`, default `http://localhost:8025`. `notifications.sms_webhook` is `{host, port}`, default 127.0.0.1:4318. The SMS listener runs in the daemon and in any process that runs `crawl.notify`.
 18. **Guard precision** counts only tickets whose primary finding came from a `crawl_ui` run, grouped by mode. Hard signals are always on whatever the mode, and probe "modes" are flow ids.
 19. **Implementation calls made in M4:**
     - The core builds `classify`'s `<inputs>` block structurally from the template's own tags: one `<candidate>` element per candidate, descriptive slots filled with the fields they name, data XML-escaped. The instructions, and so the prompt hash, are unchanged.

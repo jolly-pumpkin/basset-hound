@@ -1,4 +1,4 @@
-import { sendLoginAlert, sendNewsletter, sendProductUpdate, sendWelcome } from '@/lib/notify';
+import { sendDataExport, sendLoginAlert, sendNewsletter, sendProductUpdate, sendWelcome } from '@/lib/notify';
 import { apiUser } from '@/lib/session';
 
 const SENDERS = {
@@ -6,6 +6,7 @@ const SENDERS = {
   'login-alert': sendLoginAlert,
   newsletter: sendNewsletter,
   'product-update': sendProductUpdate,
+  'data-export': sendDataExport,
 } as const;
 
 export async function POST(_req: Request, { params }: { params: Promise<{ template: string }> }) {

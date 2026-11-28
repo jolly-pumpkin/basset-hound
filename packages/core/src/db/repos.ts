@@ -59,6 +59,8 @@ export interface Repos {
       subject?: string | null; receivedAt?: string; rawUri: string; runId?: string | null }): string;
     list(q: { sink?: string; channel?: 'email' | 'sms'; to?: string; since?: string; runId?: string }): MessageRow[];
     deleteTo(sink: string, to: string): number;
+    /** Records which run captured a message (the SMS webhook writes rows before any run). */
+    setRun(id: string, runId: string): void;
   };
   prs: {
     get(id: string): PrRow | undefined;
@@ -226,6 +228,7 @@ export function createRepos(db: Db): Repos {
         return db.all<MessageRow>(`SELECT * FROM messages ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY received_at, id`,
           { sink: q.sink, channel: q.channel, to: q.to, since: q.since, run: q.runId });
       },
+      setRun(id, runId) { db.run('UPDATE messages SET run_id = :r WHERE id = :id', { id, r: runId }); },
       deleteTo: (sink, to) => db.run('DELETE FROM messages WHERE sink = :sink AND lower(to_addr) = lower(:to) AND run_id IS NULL',
         { sink, to }).changes,
     },

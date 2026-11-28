@@ -61,17 +61,41 @@ const crawl = obj({
   }).prefault({}),
 }).prefault({});
 
+// A flow step (design addendum 14): replayed by the core through the Guard. Values may use the
+// placeholders {{account.email}}, {{account.phone}} and {{account.id}}; never secrets.
+const flowStep = obj({
+  action: z.enum(['navigate', 'click', 'type', 'select', 'press', 'check', 'uncheck']),
+  target: z.string().optional(),
+  value: z.string().optional(),
+}).refine((s) => s.action === 'press' || Boolean(s.target), { message: 'target is required for this action' });
+
 const notifications = obj({
   enabled: z.boolean().default(false),
   sink: obj({ email: z.string().nullable().default(null), sms: z.string().nullable().default(null) }).prefault({}),
+  // Options for the sink plugins, by plugin id (design addendum 17), e.g. { sink-mailpit: { url } }.
+  sink_options: z.record(z.string(), z.record(z.string(), z.unknown())).default({}),
+  // The built-in SMS webhook (POST /sms), in the daemon and in any process that runs crawl.notify.
+  sms_webhook: obj({ host: z.string().default('127.0.0.1'), port: z.number().int().min(0).max(65535).default(4318) }).prefault({}),
   sink_allowlist: obj({
     email_domains: z.array(z.string()).default([]),
     phone_numbers: z.array(z.string()).default([]),
   }).prefault({}),
-  trigger: obj({ plugin: z.string().nullable().default(null) }).prefault({}),
+  trigger: obj({ plugin: z.string().nullable().default(null), options: z.record(z.string(), z.unknown()).default({}) }).prefault({}),
+  // How a captured message names its template (design addendum 14).
+  template_header: z.string().default('X-Template'),
+  // After every expected message arrived, wait this long for duplicates before checking.
+  settle_s: z.number().nonnegative().default(5),
+  // How to opt an account out of marketing mail and back in (flows with opt_out_first).
+  opt_out: obj({ steps: z.array(flowStep).min(1), undo_steps: z.array(flowStep).default([]) }).nullable().default(null),
   flows: z.array(obj({
     id: z.string(), via: z.enum(['ui', 'trigger']), task: z.string(),
-    expect: z.array(obj({ channel: z.enum(['email', 'sms']), template: z.string(), within_s: z.number().int().positive() })),
+    account: z.string().optional(),                 // target.accounts id; default: the first account
+    start: z.string().optional(),                   // the page the flow starts on (also the findings' route)
+    steps: z.array(flowStep).optional(),            // via: ui
+    params: z.record(z.string(), z.unknown()).optional(),   // via: trigger, passed to EventTrigger.fire
+    opt_out_first: z.boolean().default(false),
+    expect: z.array(obj({ channel: z.enum(['email', 'sms']), template: z.string(), within_s: z.number().int().positive(),
+      marketing: z.boolean().default(false) })).min(1),
   })).default([]),
 }).prefault({});
 

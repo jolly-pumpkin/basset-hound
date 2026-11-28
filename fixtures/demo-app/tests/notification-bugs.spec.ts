@@ -94,3 +94,9 @@ test('team invite email is clean (negative case)', async ({ page, request }) => 
   const link = /https?:\/\/\S+/.exec(msgs[0]!.text)![0];
   expect((await request.get(link)).status()).toBe(200);
 });
+
+test('data export says it was sent but no email goes out', async ({ page, request }) => {
+  await login(page);
+  await click(page, '/settings/account', 'Send me a data export');
+  expect((await outbox(request, MEMBER)).messages).toEqual([]);
+});

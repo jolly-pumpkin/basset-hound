@@ -4,6 +4,7 @@ export * from './context.ts';
 export * from './dom.ts';
 export * from './guard.ts';
 export * from './probes/index.ts';
+export * from './render.ts';
 export * from './replay.ts';
 export * from './repro.ts';
 export * from './session.ts';

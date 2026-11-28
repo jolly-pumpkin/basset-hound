@@ -1,5 +1,6 @@
 import { JOB_KINDS } from '../config/schema.ts';
 import { classifyHandler } from './classify.ts';
+import { crawlNotifyHandler } from './crawl-notify.ts';
 import { echoHandler } from './echo.ts';
 import { crawlUiHandler } from './crawl-ui.ts';
 import { guardHandler } from './guard.ts';
@@ -41,6 +42,7 @@ export function defaultRegistry(): JobRegistry {
   r.register(probeTimingHandler);
   r.register(classifyHandler);
   r.register(syncHandler);
+  r.register(crawlNotifyHandler);
   r.register(echoHandler);
   return r;
 }

@@ -24,6 +24,7 @@ planted:
   - { id: missing-unsubscribe, surface: email, route: /settings/notifications, template: newsletter, kind: missing_unsubscribe, detector: notify.missing_unsubscribe, account: member, fingerprint: 8e18b8d565dd8a0212d3e8712b3474448398104acfdb2c301da53bd7e2d64b52 }
   - { id: wrong-locale, surface: email, route: /settings/account, template: login_alert, kind: wrong_locale, detector: notify.wrong_locale, account: admin, fingerprint: 675ab769a0381e6fd070687e7c3f41693db53ef2442fbd628d3fb927c22290c0 }
   - { id: sms-emoji-segments, surface: sms, route: /settings/phone, template: phone_verify, kind: sms_segments, detector: notify.sms_segments, account: member, fingerprint: ecff61aaa45024a52ab20bd31ec1a6607d700665dfdc2fa4c71c06bb98556210 }
+  - { id: missing-data-export, surface: email, route: /settings/account, template: data_export, kind: missing_within_window, detector: notify.missing_within_window, account: member, fingerprint: 3175427d871a0542aeb456e05ba29d3a7d11e37633cf5ec0f387392e49a68c0c }
 
 decoys:   # odd but intended; listed in product-context/known_quirks.md; must not be filed
   - { id: activity-never-synced, surface: ui, route: /activity, account: member }
@@ -43,7 +44,7 @@ clean:   # pages that must produce zero hard signals
   - /settings/notifications
 
 negatives:   # notification cases that must NOT trigger their check
-  - { template: team_invite, checks: [raw_template_tag, broken_link, duplicate_send] }
+  - { template: team_invite, checks: [raw_template_tag, broken_link, duplicate_send, missing_within_window] }
   - { template: login_alert, account: member, checks: [wrong_locale] }
   - { template: product_update, checks: [missing_unsubscribe] }
   - { template: login_code, checks: [sms_segments] }
