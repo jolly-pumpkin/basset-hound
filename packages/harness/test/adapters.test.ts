@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { JobSpec } from '@basset/plugin-api';
-import { jsonSchemaFor } from '@basset/prompts';
+import { jsonSchemaFor, schemaFor } from '@basset/prompts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import {
-  ClaudeCodeAdapter, CodexAdapter, copyClaudeLogin, extractLastJsonObject, INSTRUCTION_FILES, LocalRunner, pidAlive, repairMessage,
+  ClaudeCodeAdapter, CodexAdapter, copyClaudeLogin, defaultSchemas, extractLastJsonObject, INSTRUCTION_FILES, LocalRunner, pidAlive, repairMessage,
   type ProcessRunner,
 } from '../src/index.ts';
 
@@ -33,6 +33,15 @@ const opts = { transcriptDir: join(root, 'transcripts'), killAfterMs: 300 };
 const claude = new ClaudeCodeAdapter({ ...opts, bin: join(stubs, 'fake-claude.mjs') });
 const codex = new CodexAdapter({ ...opts, bin: join(stubs, 'fake-codex.mjs') });
 const never = new AbortController().signal;
+
+describe('result schema resolution', () => {
+  it('validates a sub-template (named in the JSON Schema title) with its own schema, else the role schema', () => {
+    expect(defaultSchemas('classify', jsonSchemaFor('classify.confirm'))).toBe(schemaFor('classify.confirm'));
+    expect(defaultSchemas('classify', jsonSchemaFor('classify'))).toBe(schemaFor('classify'));
+    expect(defaultSchemas('classify')).toBe(schemaFor('classify'));
+    expect(defaultSchemas('nope')).toBeUndefined();
+  });
+});
 
 describe('extractLastJsonObject', () => {
   it('finds the last object in prose, ignoring braces in strings and invalid fragments', () => {

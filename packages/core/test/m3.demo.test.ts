@@ -75,6 +75,9 @@ function scriptedAgent(): HarnessAdapter & { exploreCalls: string[] } {
   };
 }
 
+/** M3 tests crawl.ui alone: classify (M4) is switched off so tick does not classify what the crawl found. */
+const crawlOnly = () => defaultRegistry().register({ kind: 'classify', implemented: false, async handle() { throw new Error('off in M3 tests'); } });
+
 describe.skipIf(!DEMO)('M3 against the demo app', () => {
   let ctx: CoreContext;
   let agent: ReturnType<typeof scriptedAgent>;
@@ -129,7 +132,7 @@ describe.skipIf(!DEMO)('M3 against the demo app', () => {
 
   it('crawl.ui stores evidenced findings, drops the rest, and refuses off-host navigation', async () => {
     const { job } = ctx.queue.enqueue({ kind: 'crawl.ui', subject: 'app', params: { route: '/settings', mode: 'functional', seed: 7 }, createdBy: 'test' });
-    await tick(ctx, defaultRegistry());
+    await tick(ctx, crawlOnly());
     const after = ctx.db.repos.jobs.get(job.id)!;
     expect(after.state, after.error ?? '').toBe('done');
     const runs = ctx.db.repos.runs.byJob(job.id);
@@ -162,7 +165,7 @@ describe.skipIf(!DEMO)('M3 against the demo app', () => {
     ctx.controls.pause({ mode: 'usability' }, 'human:test');
     ctx.controls.pause({ mode: 'visual' }, 'human:test');
     const { job } = ctx.queue.enqueue({ kind: 'crawl.ui', subject: 'app', params: { seed: 3 }, createdBy: 'test', dedupeKey: 'crawl.ui:pick' });
-    await tick(ctx, defaultRegistry());
+    await tick(ctx, crawlOnly());
     const run = ctx.db.repos.runs.byJob(job.id).find((r) => r.role === 'crawl_ui')!;
     expect(run.mode).toBe('functional');
     ctx.controls.resume(undefined, 'human:test');
@@ -171,7 +174,7 @@ describe.skipIf(!DEMO)('M3 against the demo app', () => {
 
   it('probe.timing finds the four planted timing bugs on pinned flows, with the expected fingerprints', async () => {
     const { job } = ctx.queue.enqueue({ kind: 'probe.timing', createdBy: 'test' });
-    await tick(ctx, defaultRegistry());
+    await tick(ctx, crawlOnly());
     expect(ctx.db.repos.jobs.get(job.id)!.state).toBe('done');
     const fps = ctx.db.repos.runs.byJob(job.id).flatMap((r) => ctx.db.repos.findings.byRun(r.id)).map((f) => f.fingerprint);
     for (const id of ['double-submit-invite', 'slow-network-stale', 'back-refresh-resubmit', 'two-tab-overwrite']) expect(fps).toContain(fpOf(id));

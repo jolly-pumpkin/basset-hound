@@ -1,0 +1,10 @@
+{
+  "id": 2000000001, "node_id": "I_kwDOexample", "number": 1,
+  "url": "https://api.github.com/repos/example-org/demo/issues/1",
+  "html_url": "https://github.com/example-org/demo/issues/1",
+  "title": "", "body": "", "state": "open", "state_reason": null, "locked": false,
+  "user": { "login": "basset-bot", "id": 1001, "type": "Bot" },
+  "labels": [], "assignees": [], "comments": 0,
+  "created_at": "2026-11-28T10:00:00Z", "updated_at": "2026-11-28T10:00:00Z", "closed_at": null,
+  "author_association": "NONE"
+}

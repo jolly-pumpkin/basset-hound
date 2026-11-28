@@ -209,7 +209,7 @@ export class SignalHub {
  * In-page overflow check (technical design): elements whose scrollWidth > clientWidth with
  * overflow hidden and visible text; document horizontal scroll; overlapping interactive elements.
  */
-const OVERFLOW_SCRIPT = `(stable) => {
+export const OVERFLOW_SCRIPT = `(stable) => {
   const out = [];
   const visible = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0; };

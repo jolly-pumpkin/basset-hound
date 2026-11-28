@@ -4,6 +4,7 @@
 // (label null). Findings that cite no evidence, or evidence this run did not produce, are dropped.
 import type { CrawlUiResult } from '@basset/prompts';
 import { runRole } from '../agent.ts';
+import { iso } from '../clock.ts';
 import { openBrowserJob, storeRawFinding } from '../browser.ts';
 import type { RouteRow } from '../db/rows.ts';
 import { fingerprint } from '../fingerprint.ts';
@@ -68,7 +69,7 @@ export const crawlUiHandler: JobHandler = {
     const rand = rng(seed);
     const routes = candidateRoutes(ctx, job.subject);
     const route = p.route ? ctx.db.repos.routes.byTemplate(p.route) ?? ctx.db.repos.routes.upsert({ template: p.route, source: 'crawl' }).route
-      : pickRoute(routes, rand);
+      : pickRoute(routes, rand, ctx.clock.now().getTime());
     if (!route) return { outcome: 'nothing_found', summary: 'no crawlable routes (run basset init or map.explore)' };
     const mode = p.mode ?? pickMode(ctx, rand);
     if (!mode) return { outcome: 'nothing_found', summary: 'every crawler mode is paused' };
@@ -82,7 +83,7 @@ export const crawlUiHandler: JobHandler = {
     let stored = 0; let dropped = 0;
     try {
       await bj.session.navigate(route.path_template).catch((e) => { throw new JobFailure(`start route ${route.path_template}: ${(e as Error).message}`); });
-      ctx.db.repos.routes.visited(route.id);
+      ctx.db.repos.routes.visited(route.id, iso(ctx.clock.now()));
       const signalsSoFar = bj.hub.all.map((s) => ({ kind: s.kind, title: s.title, observed: s.observed, evidence_ids: s.evidenceIds }));
       const res = await runRole(ctx, {
         role: 'crawl_ui', job, signal: ctx.signal, mode, handlers: bj.handlers(),

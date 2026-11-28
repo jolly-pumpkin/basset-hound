@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import * as classify from './classify.schema.ts';
+import * as classifyConfirm from './classify.confirm.schema.ts';
 import * as crawlNotify from './crawl_notify.schema.ts';
 import * as crawlUi from './crawl_ui.schema.ts';
 import * as explore from './explore.schema.ts';
@@ -15,15 +16,37 @@ import * as revise from './revise.schema.ts';
 
 export { envelope, SEVERITY } from './envelope.schema.ts';
 export type { CrawlUiFinding, CrawlUiResult } from './crawl_ui.schema.ts';
+export type { ClassifyResult } from './classify.schema.ts';
+export type { ClassifyConfirmResult } from './classify.confirm.schema.ts';
+export type { CrawlNotifyResult } from './crawl_notify.schema.ts';
 export type { ExploreResult } from './explore.schema.ts';
 export { FINDING_KINDS as CRAWL_UI_FINDING_KINDS, MODES as CRAWL_UI_MODES } from './crawl_ui.schema.ts';
 
 export const PROMPT_ROLES = ['explore', 'crawl_ui', 'crawl_notify', 'classify', 'fix', 'revise', 'review_pr'] as const;
 export type PromptRole = (typeof PROMPT_ROLES)[number];
 
+/**
+ * Sub-templates: extra prompts a role runs besides its main one. `classify.confirm` is the
+ * finding judge, run as a classify-role call (design addendum 8).
+ */
+export const SUB_TEMPLATES = { 'classify.confirm': 'classify' } as const satisfies Record<string, PromptRole>;
+export type SubTemplate = keyof typeof SUB_TEMPLATES;
+export type PromptTemplate = PromptRole | SubTemplate;
+export const PROMPT_TEMPLATES: readonly PromptTemplate[] = [...PROMPT_ROLES, ...(Object.keys(SUB_TEMPLATES) as SubTemplate[])];
+
 const MODULES = {
   explore, crawl_ui: crawlUi, crawl_notify: crawlNotify, classify, fix, revise, review_pr: reviewPr,
+  'classify.confirm': classifyConfirm,
 } as const;
+
+export function isPromptTemplate(t: string): t is PromptTemplate {
+  return (PROMPT_TEMPLATES as readonly string[]).includes(t);
+}
+
+/** The role a template runs as (a role's own template runs as that role). */
+export function roleOfTemplate(t: PromptTemplate): PromptRole {
+  return (SUB_TEMPLATES as Record<string, PromptRole>)[t] ?? (t as PromptRole);
+}
 
 export const PROMPTS_DIR: string = import.meta.dirname;
 
@@ -31,17 +54,17 @@ export function isPromptRole(role: string): role is PromptRole {
   return (PROMPT_ROLES as readonly string[]).includes(role);
 }
 
-/** Zod schema of the full envelope for a role. */
-export function schemaFor(role: PromptRole): z.ZodType {
+/** Zod schema of the full envelope for a role (or sub-template). */
+export function schemaFor(role: PromptTemplate): z.ZodType {
   return MODULES[role].schema;
 }
 
 /** Zod schema of the role's `result` payload alone. */
-export function resultSchemaFor(role: PromptRole): z.ZodType {
+export function resultSchemaFor(role: PromptTemplate): z.ZodType {
   return MODULES[role].result;
 }
 
-export function refusalCodesFor(role: PromptRole): readonly string[] | null {
+export function refusalCodesFor(role: PromptTemplate): readonly string[] | null {
   return MODULES[role].REFUSAL_CODES;
 }
 
@@ -52,15 +75,25 @@ export function toJsonSchema(schema: z.ZodType): Record<string, unknown> {
   return js;
 }
 
-export function jsonSchemaFor(role: PromptRole): Record<string, unknown> {
-  return toJsonSchema(schemaFor(role));
+/**
+ * JSON Schema of a template's envelope. Its `title` names the template, so an adapter can
+ * validate a sub-template's output with the right Zod schema (schemaForJson).
+ */
+export function jsonSchemaFor(role: PromptTemplate): Record<string, unknown> {
+  return { title: role, ...toJsonSchema(schemaFor(role)) };
 }
 
-export function templatePath(role: PromptRole): string {
+/** The Zod schema a JobSpec's resultSchema stands for, by its title; undefined if none. */
+export function schemaForJson(js: Record<string, unknown> | undefined): z.ZodType | undefined {
+  const t = js?.title;
+  return typeof t === 'string' && isPromptTemplate(t) ? schemaFor(t) : undefined;
+}
+
+export function templatePath(role: PromptTemplate): string {
   return join(PROMPTS_DIR, `${role}.md`);
 }
 
-export function readTemplate(role: PromptRole): string {
+export function readTemplate(role: PromptTemplate): string {
   return readFileSync(templatePath(role), 'utf8');
 }
 
@@ -109,7 +142,9 @@ function fill(role: string, text: string, slots: Record<string, string>): string
 }
 
 export interface RenderedPrompt {
+  /** The role the template runs as. */
   role: PromptRole;
+  template: PromptTemplate;
   /** Blocks other than <inputs>: written to AGENTS.md / CLAUDE.md / GEMINI.md. */
   systemPrompt: string;
   /** The job-specific <inputs> block, passed as the prompt. */
@@ -126,23 +161,27 @@ const INPUTS = /<inputs>[\s\S]*?<\/inputs>\n?/;
  * `mode_block` slot may instead be given as `mode` (a mode name), which is expanded from
  * crawl_ui.modes.md and filled in turn.
  */
-export function render(role: PromptRole, slots: Record<string, string>, opts: { mode?: string } = {}): RenderedPrompt {
-  const template = stripAnnotations(readTemplate(role));
+export function render(template: PromptTemplate, slots: Record<string, string>,
+  opts: { mode?: string; input?: string } = {}): RenderedPrompt {
+  const role = roleOfTemplate(template);
+  const text = stripAnnotations(readTemplate(template));
   const all = { ...slots };
   let modesText = '';
-  if (role === 'crawl_ui' && opts.mode !== undefined) {
+  if (template === 'crawl_ui' && opts.mode !== undefined) {
     const modes = readModeBlocks();
     const block = modes[opts.mode];
     if (block === undefined) throw new Error(`unknown crawl_ui mode '${opts.mode}'`);
     all.mode_block = fill(role, block, slots);
     modesText = readFileSync(join(PROMPTS_DIR, 'crawl_ui.modes.md'), 'utf8');
   }
-  const m = template.match(INPUTS);
-  if (!m) throw new Error(`prompt ${role} has no <inputs> block`);
-  const systemTemplate = template.replace(INPUTS, '').replace(/\n{3,}/g, '\n\n');
-  const systemPrompt = fill(role, systemTemplate, all);
-  const input = fill(role, m[0], all).trimEnd() + '\n';
+  const m = text.match(INPUTS);
+  if (!m) throw new Error(`prompt ${template} has no <inputs> block`);
+  const systemTemplate = text.replace(INPUTS, '').replace(/\n{3,}/g, '\n\n');
+  const systemPrompt = fill(template, systemTemplate, all);
+  // A pre-built <inputs> block replaces the template's: the core builds it structurally where the
+  // template's inputs repeat an element (one <candidate> per candidate) or name a slot twice.
+  const input = (opts.input ?? fill(template, m[0], all)).trimEnd() + '\n';
   // The mode table is part of the crawl_ui template, so it is part of its version.
   const hash = createHash('sha256').update(systemPrompt).update(modesText).digest('hex');
-  return { role, systemPrompt, input, hash, templatePath: `prompts/${role}.md` };
+  return { role, template, systemPrompt, input, hash, templatePath: `prompts/${template}.md` };
 }

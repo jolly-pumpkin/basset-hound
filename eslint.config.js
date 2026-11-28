@@ -21,7 +21,7 @@ export const boundaryRules = [
     files: ['packages/plugins-*/**/*.ts'],
     rules: {
       'no-restricted-imports': ['error', { patterns: [
-        { regex: '^@basset/(?!plugin-api$)', message: 'plugins depend only on @basset/plugin-api.' },
+        { regex: '^@basset/(?!plugin-api(/testing)?$)', message: 'plugins depend only on @basset/plugin-api.' },
         crossPackageRelative] }],
     },
   },

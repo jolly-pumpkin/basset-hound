@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 import { Board, listMigrations, openDb } from '../src/index.ts';
-import { seedFinding, testContext, tmpDir } from './helpers.ts';
+import { classifyActor, seedFinding, testContext, tmpDir } from './helpers.ts';
 
 describe('db and migrations', () => {
   const cleanups: (() => void)[] = [];
   afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
 
-  it('applies 0001 and 0002 in order, once, with WAL and foreign keys on', () => {
+  it('applies 0001 to 0003 in order, once, with WAL and foreign keys on', () => {
     const { dir, cleanup } = tmpDir(); cleanups.push(cleanup);
     const db = openDb(join(dir, 'basset.db'), { migrate: false });
-    expect(db.migrate()).toEqual([1, 2]);
+    expect(db.migrate()).toEqual([1, 2, 3]);
     expect(db.migrate()).toEqual([]);
     expect(db.appliedVersions()).toEqual(listMigrations().map((m) => m.version));
     expect(db.get<{ journal_mode: string }>('PRAGMA journal_mode')?.journal_mode).toBe('wal');
@@ -33,9 +33,10 @@ describe('db and migrations', () => {
   it('metric views return correct numbers on a seeded dataset', () => {
     const ctx = testContext(); cleanups.push(ctx.cleanup);
     const board = new Board(ctx.db);
+    const actor = classifyActor(ctx);
     const mk = (mode: string) => {
-      const t = board.create({ title: 't', surface: 'ui', primaryFindingId: seedFinding(ctx, { mode }) }, 'job:classify');
-      board.transition(t.id, 'triage', 'job:classify');
+      const t = board.create({ title: 't', surface: 'ui', primaryFindingId: seedFinding(ctx, { mode }) }, actor);
+      board.transition(t.id, 'triage', actor);
       return t.id;
     };
     const a = [mk('functional'), mk('functional'), mk('functional'), mk('visual')];
@@ -68,5 +69,34 @@ describe('db and migrations', () => {
     const y = ctx.db.get<{ attempted: number; merged: number; yield: number | null }>(
       'SELECT attempted, merged, yield FROM v_fixer_yield');
     expect(y).toEqual({ attempted: 0, merged: 0, yield: null });
+  });
+
+  it('0003: cost per accepted bug counts signal and probe tickets; coverage is 0 before any visit', () => {
+    const ctx = testContext(); cleanups.push(ctx.cleanup);
+    const board = new Board(ctx.db);
+    const actor = classifyActor(ctx);
+    expect(ctx.db.get('SELECT visited, routes, coverage FROM v_coverage')).toEqual({ visited: 0, routes: 0, coverage: null });
+    // One crawl.ui job: a crawl_ui model run (harness fake, $0.40) and the browser run (no harness) holding a signal finding.
+    const { job } = ctx.queue.enqueue({ kind: 'crawl.ui', dedupeKey: 'j1', createdBy: 'test' });
+    const model = ctx.db.repos.runs.start({ jobId: job.id, role: 'crawl_ui', harness: 'fake', mode: 'console' });
+    ctx.db.repos.runs.finish(model, { outcome: 'done', cost_usd: 0.4 });
+    const browserRun = ctx.db.repos.runs.start({ jobId: job.id, role: 'crawl.ui.browser', mode: 'console' });
+    const mkFinding = (run: string) => ctx.db.repos.findings.insert({ runId: run, routeId: null, surface: 'ui', source: 'signal',
+      kind: 'console_error', title: 't', expected: null, observed: 'o', reproSteps: [], severity: null, modelConfidence: null,
+      fingerprint: null, evidenceIds: ['e'] });
+    const fSignal = mkFinding(browserRun);
+    // A probe.timing job: no model at all.
+    const { job: pj } = ctx.queue.enqueue({ kind: 'probe.timing', dedupeKey: 'p1', createdBy: 'test' });
+    const fProbe = mkFinding(ctx.db.repos.runs.start({ jobId: pj.id, role: 'probe.timing', mode: 'invite' }));
+    for (const f of [fSignal, fProbe]) {
+      const t = board.create({ title: 't', surface: 'ui', primaryFindingId: f }, actor);
+      board.transition(t.id, 'triage', actor);
+      board.decide(t.id, 'approve', { actor: 'human:alice' });
+    }
+    const rows = ctx.db.all('SELECT harness, cost_usd, accepted, cost_per_accepted_bug FROM v_cost_per_accepted_bug ORDER BY harness');
+    expect(rows).toEqual([
+      { harness: 'fake', cost_usd: 0.4, accepted: 1, cost_per_accepted_bug: 0.4 },
+      { harness: 'none', cost_usd: 0, accepted: 1, cost_per_accepted_bug: 0 },
+    ]);
   });
 });

@@ -9,7 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ClaudeCodeAdapter, doneEnvelope } from '@basset/harness';
 import type { HarnessAdapter, HarnessResult, JobSpec } from '@basset/plugin-api';
-import { M2_CASES, reportMarkdown, runSuite, writeReport, type ConformanceCase } from '../harness/index.ts';
+import { H8, M2_CASES, M4D, reportMarkdown, runSuite, writeReport, type ConformanceCase } from '../harness/index.ts';
 
 const hangStub = join(import.meta.dirname, 'stubs', 'hang-claude.sh');
 
@@ -93,4 +93,31 @@ describe('conformance runner', () => {
     expect(readFileSync(files.md, 'utf8')).toBe(reportMarkdown(two));
     expect(reportMarkdown(blocked)).toContain('| H1 echo | blocked |');
   }, 60_000);
+
+  it('H8 passes only when classify answers duplicate in both orders', async () => {
+    const classifier = (swapAgrees: boolean): HarnessAdapter => ({
+      ...scripted(),
+      async run(spec) {
+        const cands = [...spec.input.matchAll(/<candidate id="([^"]+)" state="([^"]*)">\n([^\n]*)/g)];
+        const same = cands.find((c) => /Saved but reverts|does not stick/.test(c[3]!))?.[1] ?? null;
+        // Order 2 asks about the existing ticket ("Display name says Saved...") with the finding as a candidate.
+        const swapped = /<ticket id="[^"]+">\ntitle: Display name says Saved/.test(spec.input);
+        const dup = swapped && !swapAgrees ? null : same;
+        return { envelope: { ...doneEnvelope(spec), result: { summary: 's', candidate_comparisons: [], decision: dup ? 'duplicate' : 'promote',
+          duplicate_of: dup, archive_reason: null, cited_verdict_ids: [], severity: 'major', confidence: 'high', what_would_settle_it: null } },
+        rawFinalMessage: '', transcriptPath: '', exit: 'ok', usage: { wallMs: 1, costUsd: 0.002 } };
+      },
+    });
+    const ok = await runSuite({ harness: 'scripted', runner: 'local', cases: [H8], skipHealth: true, runs: 1, adapterFactory: () => classifier(true) });
+    expect(ok.cases[0]!.status, ok.cases[0]!.runs[0]?.detail).toBe('passed');
+    expect(ok.cases[0]!.runs[0]!.detail).toMatch(/order 1: duplicate .+ \(high\); order 2 \(swapped\): duplicate .+ \(high\)/);
+    const bad = await runSuite({ harness: 'scripted', runner: 'local', cases: [H8], skipHealth: true, runs: 1, adapterFactory: () => classifier(false) });
+    expect(bad.cases[0]!.status).toBe('failed');
+  }, 60_000);
+
+  it('M4D reports blocked when the demo app is not running', async () => {
+    const r = await runSuite({ harness: 'scripted', runner: 'local', cases: [M4D], skipHealth: true, runs: 1, demoBaseUrl: 'http://127.0.0.1:9',
+      adapterFactory: () => scripted() });
+    expect(r.cases[0]).toMatchObject({ status: 'blocked', blockedReason: expect.stringMatching(/demo app not reachable/) });
+  }, 30_000);
 });

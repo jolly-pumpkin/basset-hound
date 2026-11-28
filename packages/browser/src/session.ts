@@ -67,11 +67,22 @@ export class BrowserSession {
     return { url: this.page.url(), status: res?.status() ?? null, title: await this.page.title() };
   }
 
-  async click(selector: string) {
+  async click(selector: string, o: { twice?: boolean } = {}) {
     const loc = await this.#guard.checkElement(this.page, 'click', selector);
     const before = this.page.url();
     await loc.click({ timeout: 10_000 });
-    this.#step('click', selector);
+    if (o.twice) { await new Promise((r) => setTimeout(r, 50)); await loc.click({ timeout: 2000 }).catch(() => {}); }
+    this.#step('click', selector, o.twice ? 'twice, 50 ms apart' : undefined);
+    await this.#settle(before);
+    return { url: this.page.url() };
+  }
+
+  /** Double click (step replay of double-submit findings; not an MCP tool). */
+  async dblclick(selector: string) {
+    const loc = await this.#guard.checkElement(this.page, 'click', selector);
+    const before = this.page.url();
+    await loc.dblclick({ timeout: 10_000 });
+    this.#step('click', selector, 'dblclick');
     await this.#settle(before);
     return { url: this.page.url() };
   }
@@ -114,6 +125,14 @@ export class BrowserSession {
   async signals() {
     await this.#hub.settle();
     return this.#hub.drain().map((s) => ({ kind: s.kind, title: s.title, observed: s.observed, path: s.path, evidence_ids: s.evidenceIds }));
+  }
+
+  /** Console and network lines from the last `ms` milliseconds (replay summaries). */
+  recentLog(ms = 30_000): { console: string[]; network: string[] } {
+    const cutoff = Date.now() - ms;
+    const recent = this.#log.filter((l) => l.at >= cutoff);
+    return { console: recent.filter((l) => l.kind === 'console').map((l) => l.line),
+      network: recent.filter((l) => l.kind === 'network').map((l) => l.line) };
   }
 
   /** Screenshot, last 30 s of console and network, DOM; returns evidence IDs. */

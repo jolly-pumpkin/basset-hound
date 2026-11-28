@@ -75,6 +75,8 @@ export interface BrowserJob {
   session: BrowserSession;
   evidence: EvidenceWriter;
   account: TestAccount;
+  /** The TargetAuth plugin that logged the context in (to check and restore the session). */
+  auth: TargetAuth;
   /** MCP backends for this run's browser tools. */
   handlers(): RunHandlers;
   /** Closes the browser and stores trace, video and HAR as evidence. */
@@ -128,7 +130,7 @@ export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Pr
     }
   };
   return {
-    browser, job, guard, hub, session, evidence, account,
+    browser, job, guard, hub, session, evidence, account, auth,
     handlers: () => ({
       'browser.navigate': refusals((a) => session.navigate(String(a.path))),
       'browser.click': refusals((a) => session.click(String(a.selector))),
@@ -166,4 +168,29 @@ export function storeRawFinding(ctx: CoreContext, runId: string, f: RawFinding):
     fingerprint: fingerprint({ surface: 'ui', routeTemplate: template, kind: f.kind, signatureType: f.signatureType, signature: f.signature }),
     evidenceIds: f.evidenceIds,
   });
+}
+
+/**
+ * Logs an account in through the TargetAuth plugin in a fresh context and writes the context's
+ * storage state (cookies, local storage) to a file, so a repro script can run logged in without
+ * ever seeing the password. Returns the file path.
+ */
+export async function writeStorageState(ctx: CoreContext, accountId?: string | null, path?: string): Promise<string> {
+  const plugins = await pluginsFor(ctx);
+  const t = ctx.config.target;
+  const auth = await plugins.create('auth', t.auth.plugin, t.auth.options) as TargetAuth;
+  const browser = await launchBrowser();
+  try {
+    const job = await newJobContext(browser, {
+      baseUrl: t.base_url, allowedHosts: t.allowed_hosts, thirdPartyHosts: t.third_party_hosts,
+      viewport: ctx.config.crawl.viewports[0] ?? { w: 1280, h: 800 }, account: accountFor(ctx, accountId), auth,
+      recordDir: mkdtempSync(join(tmpdir(), 'basset-state-')), video: false, trace: false,
+    });
+    const out = path ?? join(mkdtempSync(join(tmpdir(), 'basset-state-')), 'storage-state.json');
+    await job.context.storageState({ path: out });
+    await job.close();
+    return out;
+  } finally {
+    await browser.close();
+  }
 }

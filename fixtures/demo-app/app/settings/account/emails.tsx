@@ -11,6 +11,7 @@ export function AccountEmails() {
     <>
       <p><button type="button" onClick={() => send('welcome', 'Welcome email')}>Resend welcome email</button></p>
       <p><button type="button" onClick={() => send('login-alert', 'Sign-in alert')}>Send a test sign-in alert</button></p>
+      <p><button type="button" onClick={() => send('data-export', 'Data export')}>Send me a data export</button></p>
       <p className="status" role="status">{status}</p>
     </>
   );

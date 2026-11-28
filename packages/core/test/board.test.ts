@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TICKET_STATES, type TicketState } from '@basset/plugin-api';
 import { Board, findRule, TRANSITIONS, TransitionError } from '../src/index.ts';
-import { seedFinding, testContext } from './helpers.ts';
+import { classifyActor, seedFinding, testContext } from './helpers.ts';
 
 // The table from the technical design plus addendum 5 (reopen wont_fix/archived),
 // restated independently of board.ts.
@@ -26,7 +26,7 @@ describe('ticket state machine', () => {
 
   /** A ticket forced into `state` directly, bypassing the board (test setup only). */
   function ticketIn(state: TicketState): string {
-    const t = board.create({ title: `in ${state}`, surface: 'ui', primaryFindingId: seedFinding(ctx) }, 'job:test');
+    const t = board.create({ title: `in ${state}`, surface: 'ui', primaryFindingId: seedFinding(ctx) }, classifyActor(ctx));
     ctx.db.run('UPDATE tickets SET state = :s WHERE id = :id', { s: state, id: t.id });
     return t.id;
   }
@@ -58,12 +58,15 @@ describe('ticket state machine', () => {
     }
   });
 
-  it('creating a ticket writes the (none) -> new event and requires a job actor', () => {
-    const t = board.create({ title: 'x', surface: 'ui', primaryFindingId: seedFinding(ctx) }, 'job:classify1');
+  it('creating a ticket writes the (none) -> new event and requires a classify job actor', () => {
+    const actor = classifyActor(ctx);
+    const t = board.create({ title: 'x', surface: 'ui', primaryFindingId: seedFinding(ctx) }, actor);
     expect(t.state).toBe('new');
-    expect(ctx.db.repos.tickets.events(t.id)[0]).toMatchObject({ from_state: null, to_state: 'new', actor: 'job:classify1' });
-    expect(() => board.create({ title: 'x', surface: 'ui', primaryFindingId: seedFinding(ctx) }, 'human:alice'))
-      .toThrow(TransitionError);
+    expect(ctx.db.repos.tickets.events(t.id)[0]).toMatchObject({ from_state: null, to_state: 'new', actor });
+    const other = ctx.queue.enqueue({ kind: 'crawl.ui', dedupeKey: `x:${Math.random()}`, createdBy: 'test' }).job;
+    for (const bad of ['human:alice', 'job:no-such-job', `job:${other.id}`, 'scheduler']) {
+      expect(() => board.create({ title: 'x', surface: 'ui', primaryFindingId: seedFinding(ctx) }, bad)).toThrow(TransitionError);
+    }
   });
 
   it('archiving from new requires a reason', () => {

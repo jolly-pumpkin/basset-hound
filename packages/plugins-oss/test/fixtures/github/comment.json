@@ -1,0 +1,7 @@
+{
+  "id": 4000000001, "node_id": "IC_kwDOexample", "url": "https://api.github.com/repos/example-org/demo/issues/comments/4000000001",
+  "html_url": "https://github.com/example-org/demo/issues/1#issuecomment-4000000001",
+  "issue_url": "https://api.github.com/repos/example-org/demo/issues/1",
+  "body": "", "user": { "login": "basset-bot", "id": 1001, "type": "Bot" },
+  "created_at": "2026-11-28T10:00:00Z", "updated_at": "2026-11-28T10:00:00Z", "author_association": "NONE"
+}

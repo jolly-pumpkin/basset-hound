@@ -21,10 +21,10 @@ describe('workers', () => {
   it('a failed outcome retries with backoff; unimplemented kinds fail clearly', async () => {
     const ctx = testContext(); cleanups.push(ctx.cleanup);
     const { job } = ctx.queue.enqueue({ kind: 'echo', params: { outcome: 'failed' }, createdBy: 'test' });
-    const { job: crawl } = ctx.queue.enqueue({ kind: 'classify', createdBy: 'test' });
+    const { job: crawl } = ctx.queue.enqueue({ kind: 'fix', createdBy: 'test' });
     await tick(ctx, defaultRegistry());
     expect(ctx.db.repos.jobs.get(job.id)).toMatchObject({ state: 'queued', attempts: 1, error: 'echo run ended failed' });
-    expect(ctx.db.repos.jobs.get(crawl.id)!.error).toMatch(/not implemented yet \(lands in M4\)/);
+    expect(ctx.db.repos.jobs.get(crawl.id)!.error).toMatch(/not implemented yet \(lands in M6\)/);
   });
 
   it('enforces the job timeout', async () => {
@@ -96,7 +96,8 @@ describe('scheduler', () => {
 
   it('fires each clock slot once, coalesces missed slots, and survives restarts', () => {
     const clock = new FrozenClock('2026-11-28T10:00:30Z');
-    const ctx = { ...testContext(), clock }; cleanups.push(ctx.cleanup);
+    // sync (every 5 min) is off here so the hourly guard slots are easy to follow.
+    const ctx = { ...testContext({ schedule: { sync: null } }), clock }; cleanups.push(ctx.cleanup);
     const reg = defaultRegistry();
     expect(enqueueDueClockJobs(ctx, reg)).toEqual([]);               // first sight: no backlog
     clock.set('2026-11-28T10:30:00Z');
@@ -110,8 +111,8 @@ describe('scheduler', () => {
     clock.set('2026-11-28T15:10:00Z');                              // down for 4 hours
     expect(enqueueDueClockJobs(ctx, reg)).toEqual([{ kind: 'guard', slot: '2026-11-28T15:00:00.000Z', created: true }]);
     expect(ctx.db.repos.settings.get(KEYS.lastSlot('guard'))).toBe('2026-11-28T15:00:00.000Z');
-    // Unimplemented clock kinds are not scheduled.
-    expect(ctx.db.repos.jobs.list({ kind: 'sync' })).toHaveLength(0);
+    // Unimplemented clock kinds are not scheduled (digest lands in M7).
+    expect(ctx.db.repos.jobs.list({ kind: 'digest' })).toHaveLength(0);
   });
 });
 

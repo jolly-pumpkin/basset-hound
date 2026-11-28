@@ -32,8 +32,9 @@ async function sms(to: string, template: string, body: string): Promise<Outbound
     html: null, headers: { 'X-Template': template }, at: new Date().toISOString() };
   store().outbox.push(msg);
   if (process.env.SMS_WEBHOOK_URL) {
+    // A provider outage (no listener) does not fail the request; the outbox still has the message.
     await fetch(process.env.SMS_WEBHOOK_URL, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ to, from: SMS_FROM, body }) });
+      body: JSON.stringify({ to, from: SMS_FROM, body }) }).catch(() => undefined);
   }
   return msg;
 }
@@ -106,6 +107,11 @@ export function sendVerificationSms(u: DemoUser) {
 // Clean SMS (negative case for sms_segments): GSM-7 only, one segment.
 export function sendLoginCodeSms(u: DemoUser) {
   return sms(u.phone ?? '', 'login_code', 'Your Demo login code is 731905. It expires in 10 minutes.');
+}
+
+// PLANTED BUG missing_within_window: the export is "queued" but the email is never sent.
+export async function sendDataExport(_u: DemoUser): Promise<{ id: string }> {
+  return { id: nextId('export') };
 }
 
 export function isUnsubscribed(u: DemoUser): boolean {

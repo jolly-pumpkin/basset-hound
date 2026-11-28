@@ -42,6 +42,9 @@ export const TRANSITIONS: readonly TransitionRule[] = [
   { from: 'archived', to: 'triage', actor: 'human', requiresReason: true },
 ];
 
+/** Job kinds whose jobs may create tickets ((none) -> new). */
+export const TICKET_CREATORS: readonly string[] = ['classify'];
+
 export const REOPENABLE: readonly TicketState[] = ['needs_human', 'wont_fix', 'archived'];
 
 export function findRule(from: TicketState, to: TicketState): TransitionRule | undefined {
@@ -69,10 +72,15 @@ export class Board {
     return t;
   }
 
-  /** (none) -> new: only a classify job creates tickets. */
+  /**
+   * (none) -> new: only a classify job creates tickets (design addendum 11: the actor must be
+   * job:<id> of a job whose kind is classify; M7's recheck widens this when it is built).
+   */
   create(t: NewTicket, actor: string, reason = 'confirmed finding with a new fingerprint'): TicketRow {
-    if (actorKind(actor) !== 'job') {
-      throw new TransitionError(`Only a classify job creates tickets (actor ${actor})`);
+    const jobId = actorKind(actor) === 'job' ? actor.slice('job:'.length) : null;
+    const kind = jobId ? this.#db.repos.jobs.get(jobId)?.kind : undefined;
+    if (!TICKET_CREATORS.includes(kind ?? '')) {
+      throw new TransitionError(`Only a classify job creates tickets (actor ${actor}${jobId ? `, job kind ${kind ?? 'unknown'}` : ''})`);
     }
     const id = ulid();
     const at = iso();

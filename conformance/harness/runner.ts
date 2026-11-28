@@ -23,6 +23,8 @@ export interface CaseRun { pass: boolean; detail: string; costUsd: number | null
 export interface CaseEnv {
   ctx: CoreContext;
   harness: string;
+  /** Where harness CLIs run in this suite. */
+  runner: 'local' | 'docker';
   /** Runs one agent job with a case-specific prompt and schema; records the run like runRole does. */
   runAgent(o: AgentCall): Promise<AgentOutcome>;
   /** A fresh adapter for this harness whose schemas resolve to `schema` (for cases that drive jobs). */
@@ -137,6 +139,7 @@ export async function runSuite(o: SuiteOptions): Promise<SuiteReport> {
   const env: CaseEnv = {
     ctx: ctxBase,
     harness: o.harness,
+    runner: runnerKind,
     newJob(kind = 'conformance', maxAttempts = 1) {
       jobSeq += 1;
       return ctxBase.queue.enqueue({ kind, dedupeKey: `${kind}:${Date.now()}:${jobSeq}`, createdBy: 'conformance', maxAttempts }).job;

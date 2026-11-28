@@ -2,11 +2,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  jsonSchemaFor, MissingSlotError, PROMPT_ROLES, PROMPTS_DIR, readModeBlocks, readTemplate, render, schemaFor,
-  slotsIn, stripAnnotations,
+  jsonSchemaFor, MissingSlotError, PROMPT_TEMPLATES, PROMPTS_DIR, readModeBlocks, readTemplate, render, roleOfTemplate,
+  schemaFor, schemaForJson, slotsIn, stripAnnotations, type PromptTemplate,
 } from '../index.ts';
 
-function fullSlots(role: (typeof PROMPT_ROLES)[number]): Record<string, string> {
+function fullSlots(role: PromptTemplate): Record<string, string> {
   const s: Record<string, string> = {};
   for (const name of slotsIn(readTemplate(role))) s[name] = `<${name}>`;
   for (const block of Object.values(readModeBlocks())) for (const name of slotsIn(block)) s[name] = `<${name}>`;
@@ -14,7 +14,7 @@ function fullSlots(role: (typeof PROMPT_ROLES)[number]): Record<string, string> 
 }
 
 describe('prompt templates', () => {
-  it.each(PROMPT_ROLES)('%s has the eight-block shape the renderer needs', (role) => {
+  it.each(PROMPT_TEMPLATES)('%s has the eight-block shape the renderer needs', (role) => {
     const t = readTemplate(role);
     for (const tag of ['<role>', '<trust>', '<inputs>', '</inputs>', '<output>']) expect(t).toContain(tag);
   });
@@ -40,7 +40,7 @@ describe('prompt templates', () => {
 });
 
 describe('render', () => {
-  it.each(PROMPT_ROLES)('%s renders with every slot filled and splits out <inputs>', (role) => {
+  it.each(PROMPT_TEMPLATES)('%s renders with every slot filled and splits out <inputs>', (role) => {
     const r = render(role, fullSlots(role), role === 'crawl_ui' ? { mode: 'functional' } : {});
     expect(r.systemPrompt).not.toContain('<inputs>');
     expect(r.systemPrompt).not.toMatch(/\{\{/);
@@ -48,6 +48,24 @@ describe('render', () => {
     expect(r.input).not.toMatch(/\{\{/);
     expect(r.input).not.toMatch(/\s{2,}#\s/);
     expect(r.hash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('classify.confirm runs as classify with its own hash and template path', () => {
+    const c = render('classify.confirm', fullSlots('classify.confirm'));
+    const d = render('classify', fullSlots('classify'));
+    expect(c.role).toBe('classify');
+    expect(c.template).toBe('classify.confirm');
+    expect(c.templatePath).toBe('prompts/classify.confirm.md');
+    expect(c.hash).not.toBe(d.hash);
+    expect(roleOfTemplate('classify.confirm')).toBe('classify');
+    expect(roleOfTemplate('fix')).toBe('fix');
+  });
+
+  it('a pre-built <inputs> block replaces the template inputs without changing the hash', () => {
+    const a = render('classify', fullSlots('classify'));
+    const b = render('classify', {}, { input: '<inputs>\n<ticket id="F1">x</ticket>\n</inputs>' });
+    expect(b.input).toBe('<inputs>\n<ticket id="F1">x</ticket>\n</inputs>\n');
+    expect(b.hash).toBe(a.hash);
   });
 
   it('refuses unfilled slots', () => {
@@ -76,7 +94,7 @@ describe('schemas', () => {
     schema_version: '1', role, job_id: 'J1', outcome: 'done', refusal: null, result, notes_for_humans: null, ...extra,
   });
 
-  it.each(PROMPT_ROLES)('%s JSON Schema is flat: no oneOf, every property required, no extra keys', (role) => {
+  it.each(PROMPT_TEMPLATES)('%s JSON Schema is flat: no oneOf, every property required, no extra keys', (role) => {
     const walk = (node: unknown): void => {
       if (!node || typeof node !== 'object') return;
       const n = node as Record<string, unknown>;
@@ -105,8 +123,19 @@ describe('schemas', () => {
       refusal: { code: 'REVIEWER_DISAGREEMENT', reason: 'x' } })).success).toBe(true);
   });
 
+  it('a JSON Schema names its template, so adapters validate sub-templates with the right schema', () => {
+    expect(jsonSchemaFor('classify.confirm').title).toBe('classify.confirm');
+    expect(schemaForJson(jsonSchemaFor('classify.confirm'))).toBe(schemaFor('classify.confirm'));
+    expect(schemaForJson(jsonSchemaFor('classify'))).toBe(schemaFor('classify'));
+    expect(schemaForJson({ type: 'object' })).toBeUndefined();
+    const judge = env('classify', { replay_results: [{ replay: 1, description: 'shows old value', verdict: 'present', evidence_ids: ['e1'] }],
+      overall: 'confirmed' });
+    expect(schemaFor('classify.confirm').safeParse(judge).success).toBe(true);
+    expect(schemaFor('classify').safeParse(judge).success).toBe(false);
+  });
+
   it('templates are the files on disk (no hidden copies)', () => {
-    for (const role of PROMPT_ROLES) {
+    for (const role of PROMPT_TEMPLATES) {
       expect(readTemplate(role)).toBe(readFileSync(join(PROMPTS_DIR, `${role}.md`), 'utf8'));
     }
   });

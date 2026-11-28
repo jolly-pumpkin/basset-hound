@@ -117,6 +117,17 @@ async function crawlAs(ctx: CoreContext, o: DiscoveryOptions, r: DiscoveryResult
       if (landed.origin !== origin) continue;
       if (!res || res.status() >= 400) continue;
       const landedTemplate = templatePath(landed.pathname);
+      // A link that ends the session (sign out) would leave every later page on the login screen:
+      // sign back in at once, and propose the link for the denylist (basset map review decides).
+      if (!(await bj.auth.isLoggedIn(page).catch(() => true))) {
+        await bj.auth.login(bj.job.context as never, bj.account);
+        if (landedTemplate !== template) {
+          const { created } = ctx.db.repos.denylist.propose({ kind: 'route', pattern: template, source: `explore:${template}:ends_session` });
+          if (created) r.proposedDenylist++;
+          ctx.db.repos.audit.insert({ actor: `job:${o.job.id}`, action: 'discovery.session_ended', subject: template, detail: { role: s.role } });
+          continue;
+        }
+      }
       if (landedTemplate !== template && visited.has(landedTemplate)) continue;   // redirected somewhere known
       visited.add(landedTemplate);
       let title: string | null = null; let tasks: string[] = [];

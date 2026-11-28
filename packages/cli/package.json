@@ -12,7 +12,8 @@
     "@basset/plugin-api": "workspace:*",
     "commander": "15.1.0",
     "@basset/conformance": "workspace:*",
-    "@basset/prompts": "workspace:*"
+    "@basset/prompts": "workspace:*",
+    "@basset/review-ui": "workspace:*"
   },
   "bin": {
     "basset": "./src/bin.ts"
