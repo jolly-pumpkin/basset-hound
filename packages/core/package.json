@@ -1,0 +1,22 @@
+{
+  "name": "@basset/core",
+  "version": "0.0.0",
+  "description": "Config, db, queue, scheduler, job handlers, board, verify, metrics",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@basset/plugin-api": "workspace:*",
+    "@basset/harness": "workspace:*",
+    "@basset/mcp-server": "workspace:*",
+    "@basset/browser": "workspace:*",
+    "@basset/notify": "workspace:*",
+    "croner": "11.0.1",
+    "pino": "10.4.0",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "private": false
+}

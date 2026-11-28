@@ -1,0 +1,101 @@
+# basset.yaml for the demo app (fixtures/demo-app). Start the app with `bun run demo`,
+# copy examples/.env.example to .env, then: basset --config examples/basset.yaml init
+# Full reference: `basset config schema`, and docs/config.md.
+version: 1
+name: demo
+db: ./basset.db
+
+plugins:
+  - '@basset/plugins-oss'
+
+target:
+  base_url: http://localhost:3100
+  allowed_hosts: [localhost:3100]
+  third_party_hosts: []
+  auth: { plugin: auth-form-login, options: { login_path: /login } }
+  accounts:                        # test accounts only
+    - { id: member, role: member, username: '${DEMO_MEMBER_USER}', password: '${DEMO_MEMBER_PASS}',
+        email: member@sink.test, phone: '+15005550006', locale: en-US }
+    - { id: admin, role: admin, username: '${DEMO_ADMIN_USER}', password: '${DEMO_ADMIN_PASS}',
+        email: admin@sink.test, locale: fr-FR }
+  denylist:
+    selectors: ['[data-danger]', 'button:has-text("Delete account")']
+    routes: ['/billing/cancel']
+  expected_status: { '/logout': [401, 302] }
+
+discovery:
+  sitemap: auto
+  route_sources: []
+  seeds: ['/', '/settings']
+  pinned_flows:
+    - { id: invite-teammate, task: 'Invite a teammate', start: /team }
+  explore: { max_depth: 4, max_pages: 500 }
+
+crawl:
+  surfaces:
+    - { id: app, routes: ['/**'], runs_per_day: 2 }
+  modes: [functional, console, usability, visual]
+  steps_per_run: 40
+  viewports: [{ w: 1280, h: 800 }, { w: 375, h: 812 }]
+  replays: 3
+  triage_min_label: confirmed
+  ignore:
+    console: ['ResizeObserver loop']
+    network_hosts: []
+
+notifications:
+  enabled: true
+  sink: { email: sink-mailpit, sms: sink-sms-webhook }
+  sink_allowlist: { email_domains: [sink.test], phone_numbers: ['+15005550006'] }
+  trigger: { plugin: null }
+  flows:
+    - { id: password-reset, via: ui, task: 'Request a password reset', expect: [{ channel: email,
+        template: password_reset, within_s: 120 }] }
+
+harness:
+  default: claude-code
+  roles:
+    explore:  { harness: claude-code, model: small }
+    crawl_ui: { harness: claude-code, model: default }
+    classify: { harness: codex, model: default }
+    fix:      { harness: claude-code, model: large }
+  models:
+    claude-code: { small: null, default: null, large: null }
+  timeout_s: { explore: 120, crawl_ui: 900, crawl_notify: 300, classify: 180, fix: 2700 }
+
+review_pr:                         # OPEN: optional AI PR reviewer, off by default
+  enabled: false
+  harness: null
+  model: null
+
+fix:
+  repo: { url: 'https://github.com/example/demo-app', default_branch: main, workdir_setup: 'bun install' }
+  test_cmd: 'bun run test'
+  single_test_cmd: 'bunx playwright test {file}'
+  max_changed_lines: 200
+  max_open_prs: 5
+  per_hour: 1
+  revision_rounds: 1
+  preview_url_template: null
+
+schedule:
+  tz: UTC
+  queue_poll_s: 30
+
+limits:
+  daily_spend_usd: 25
+  precision_pause_below: 0.5
+  evidence_retention_days: 30
+
+board: { tracker: tracker-local }
+code_host: { plugin: codehost-github, options: { token: '${GITHUB_TOKEN}' } }
+notifier: { plugin: notifier-console, options: {} }
+evidence: { plugin: evidence-local, options: { dir: ./evidence } }
+
+product_context:
+  what_good_looks_like: ../fixtures/demo-app/product-context/what_good_looks_like.md
+  known_quirks: ../fixtures/demo-app/product-context/known_quirks.md
+  needs_design_call: ../fixtures/demo-app/product-context/needs_design_call.md
+
+production_hosts: []
+allow_production: false

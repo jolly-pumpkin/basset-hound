@@ -1,0 +1,26 @@
+{
+  "name": "@basset/demo-app",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "next dev -p 3100",
+    "build": "next build",
+    "start": "next start -p 3100",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "nodemailer": "10.6.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.1",
+    "@types/nodemailer": "8.0.2",
+    "@types/react": "19.3.3",
+    "yaml": "2.9.1"
+  }
+}

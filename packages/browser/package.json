@@ -1,0 +1,14 @@
+{
+  "name": "@basset/browser",
+  "version": "0.0.0",
+  "description": "Playwright driver, signal collectors, timing probes, evidence capture",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@basset/plugin-api": "workspace:*"
+  },
+  "private": false
+}

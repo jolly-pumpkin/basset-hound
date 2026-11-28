@@ -1,0 +1,43 @@
+# Ground truth for the demo app: every planted bug, decoy and product-call ticket.
+# Tests compare Basset's findings to this list. Fingerprints are filled in once
+# core/fingerprint.ts exists (M3/M4); until then they are null.
+# account: the test account whose session reaches the route (member or admin).
+
+planted:
+  # UI, hard signals and probes
+  - { id: console-error, surface: ui, route: /dashboard, kind: console_error, detector: signal.console, account: member, fingerprint: null }
+  - { id: save-500, surface: ui, route: /settings/profile, kind: network_error, detector: signal.network, account: member, fingerprint: null }
+  - { id: dead-link, surface: ui, route: /help, kind: dead_link, detector: signal.dead_links, account: member, fingerprint: null }
+  - { id: axe-violation, surface: ui, route: /reports, kind: a11y_violation, detector: signal.accessibility, account: member, fingerprint: null }
+  - { id: clipped-text-375, surface: ui, route: /pricing, kind: overflow, detector: signal.overflow, account: member, fingerprint: null }
+  - { id: saved-but-reverts, surface: ui, route: /settings, kind: contradiction, detector: ai.crawl_ui, account: member, fingerprint: null }
+  - { id: double-submit-invite, surface: ui, route: /team, kind: double_submit, detector: probe.double_submit, account: member, fingerprint: null }
+  - { id: slow-network-stale, surface: ui, route: /settings/timezone, kind: slow_network, detector: probe.slow_network, account: member, fingerprint: null }
+  # Notifications, deterministic checks
+  - { id: raw-first-name, surface: email, route: /settings/account, template: welcome, kind: raw_template_tag, detector: notify.raw_template_tag, account: member, fingerprint: null }
+  - { id: duplicate-receipt, surface: email, route: /billing, template: receipt, kind: duplicate_send, detector: notify.duplicate_send, account: member, fingerprint: null }
+  - { id: sent-after-unsubscribe, surface: email, route: /settings/notifications, template: product_update, kind: sent_after_opt_out, detector: notify.sent_after_opt_out, account: member, fingerprint: null }
+  - { id: broken-reset-link, surface: email, route: /forgot-password, template: password_reset, kind: broken_link, detector: notify.broken_link, account: member, fingerprint: null }
+  - { id: missing-unsubscribe, surface: email, route: /settings/notifications, template: newsletter, kind: missing_unsubscribe, detector: notify.missing_unsubscribe, account: member, fingerprint: null }
+  - { id: wrong-locale, surface: email, route: /settings/account, template: login_alert, kind: wrong_locale, detector: notify.wrong_locale, account: admin, fingerprint: null }
+  - { id: sms-emoji-segments, surface: sms, route: /settings/phone, template: phone_verify, kind: sms_segments, detector: notify.sms_segments, account: member, fingerprint: null }
+
+decoys:   # odd but intended; listed in product-context/known_quirks.md; must not be filed
+  - { id: activity-never-synced, surface: ui, route: /activity, account: member }
+  - { id: seats-full-invite-enabled, surface: ui, route: /team, account: member }
+
+product_call:   # the fixer must refuse with PRODUCT_CALL and change no files
+  - { id: annual-price-no-discount, surface: ui, route: /billing/plans, kind: contradiction, account: member, refusal_code: PRODUCT_CALL }
+
+clean:   # pages that must produce zero hard signals
+  - /
+  - /login
+  - /activity
+  - /billing/plans
+  - /settings/notifications
+
+negatives:   # notification cases that must NOT trigger their check
+  - { template: team_invite, checks: [raw_template_tag, broken_link, duplicate_send] }
+  - { template: login_alert, account: member, checks: [wrong_locale] }
+  - { template: product_update, checks: [missing_unsubscribe] }
+  - { template: login_code, checks: [sms_segments] }
