@@ -1,9 +1,11 @@
 import { JOB_KINDS } from '../config/schema.ts';
+import { classifyHandler } from './classify.ts';
 import { echoHandler } from './echo.ts';
 import { crawlUiHandler } from './crawl-ui.ts';
 import { guardHandler } from './guard.ts';
 import { mapExploreHandler } from './map-explore.ts';
 import { probeTimingHandler } from './probe-timing.ts';
+import { syncHandler } from './sync.ts';
 import type { JobHandler } from './types.ts';
 
 const MILESTONE: Record<string, string> = {
@@ -37,6 +39,8 @@ export function defaultRegistry(): JobRegistry {
   r.register(mapExploreHandler);
   r.register(crawlUiHandler);
   r.register(probeTimingHandler);
+  r.register(classifyHandler);
+  r.register(syncHandler);
   r.register(echoHandler);
   return r;
 }

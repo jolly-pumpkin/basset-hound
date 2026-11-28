@@ -3,9 +3,11 @@ import { iso } from '../clock.ts';
 import { ulid } from '../ids.ts';
 import type { Db } from './index.ts';
 import type {
-  AuditRow, DenylistRow, EvidenceRow, FindingRow, JobRow, PrRow, RouteRow, RouteSource, RouteStatus, RunRow,
-  TicketEventRow, TicketRow, VerdictRow,
+  AuditRow, DenylistRow, EvidenceRow, FindingRow, FingerprintRow, JobRow, MessageRow, PrRow, RouteRow, RouteSource, RouteStatus,
+  RunRow, TicketEventRow, TicketRow, VerdictRow,
 } from './rows.ts';
+
+export type ConfidenceLabelValue = 'confirmed' | 'flaky' | 'unconfirmed';
 
 export interface Repos {
   audit: {
@@ -35,6 +37,28 @@ export interface Repos {
     list(opts?: { state?: string; limit?: number }): TicketRow[];
     events(id: string): TicketEventRow[];
     verdicts(id: string): VerdictRow[];
+    /** Non-state columns only (state belongs to core/board). */
+    setReproScript(id: string, uri: string | null): void;
+    setExternal(id: string, e: { tracker: string; externalId: string; url: string }): void;
+    /** Tickets changed since `since` (ISO), oldest first (tracker push). */
+    changedSince(since: string | null): TicketRow[];
+    byExternal(tracker: string, externalId: string): TicketRow | undefined;
+  };
+  verdicts: {
+    recent(opts?: { verdict?: string; limit?: number }): VerdictRow[];
+  };
+  fingerprints: {
+    get(fp: string): FingerprintRow | undefined;
+    /** First sighting inserts the row; later sightings bump seen_count and last_seen_at. */
+    record(fp: string, findingId: string): FingerprintRow;
+    setTicket(fp: string, ticketId: string): void;
+  };
+  messages: {
+    get(id: string): MessageRow | undefined;
+    insert(m: { id?: string; channel: 'email' | 'sms'; sink: string; externalId?: string | null; to: string; from?: string | null;
+      subject?: string | null; receivedAt?: string; rawUri: string; runId?: string | null }): string;
+    list(q: { sink?: string; channel?: 'email' | 'sms'; to?: string; since?: string; runId?: string }): MessageRow[];
+    deleteTo(sink: string, to: string): number;
   };
   prs: {
     get(id: string): PrRow | undefined;
@@ -68,6 +92,11 @@ export interface Repos {
   findings: {
     get(id: string): FindingRow | undefined;
     byRun(runId: string): FindingRow[];
+    byTicket(ticketId: string): FindingRow[];
+    /** Findings classify has not looked at yet: no label and no ticket, oldest first. */
+    unlabelled(limit?: number): FindingRow[];
+    label(id: string, l: { label: ConfidenceLabelValue; replaysTotal: number; replaysPresent: number }): void;
+    link(id: string, ticketId: string): void;
     insert(f: { runId: string; routeId: string | null; surface: FindingRow['surface']; source: FindingRow['source']; kind: string;
       title: string; expected: string | null; observed: string; reproSteps: unknown[]; severity: string | null;
       modelConfidence: number | null; fingerprint: string | null; evidenceIds: string[] }): string;
@@ -150,6 +179,55 @@ export function createRepos(db: Db): Repos {
         'SELECT * FROM ticket_events WHERE ticket_id = :id ORDER BY created_at, id', { id }),
       verdicts: (id) => db.all<VerdictRow>(
         'SELECT * FROM verdicts WHERE ticket_id = :id ORDER BY created_at, id', { id }),
+      setReproScript(id, uri) { db.run('UPDATE tickets SET repro_script_uri = :uri, updated_at = :at WHERE id = :id', { id, uri, at: iso() }); },
+      setExternal(id, e) {
+        // updated_at is left alone: recording the mirror is not a change to push back.
+        db.run('UPDATE tickets SET external_tracker = :t, external_id = :x, external_url = :u WHERE id = :id',
+          { id, t: e.tracker, x: e.externalId, u: e.url });
+      },
+      changedSince: (since) => db.all<TicketRow>(
+        `SELECT * FROM tickets ${since ? 'WHERE updated_at > :since' : ''} ORDER BY updated_at, id`, { since }),
+      byExternal: (tracker, externalId) => db.get<TicketRow>(
+        'SELECT * FROM tickets WHERE external_tracker = :t AND external_id = :x', { t: tracker, x: externalId }),
+    },
+    verdicts: {
+      recent: (opts = {}) => db.all<VerdictRow>(
+        `SELECT * FROM verdicts ${opts.verdict ? 'WHERE verdict = :verdict' : ''} ORDER BY created_at DESC, id DESC LIMIT :limit`,
+        { verdict: opts.verdict, limit: opts.limit ?? 5 }),
+    },
+    fingerprints: {
+      get: (fp) => db.get<FingerprintRow>('SELECT * FROM fingerprints WHERE fingerprint = :fp', { fp }),
+      record(fp, findingId) {
+        db.run(`INSERT INTO fingerprints (fingerprint, first_finding_id, seen_count, last_seen_at) VALUES (:fp, :f, 1, :at)
+          ON CONFLICT(fingerprint) DO UPDATE SET seen_count = seen_count + 1, last_seen_at = excluded.last_seen_at`,
+        { fp, f: findingId, at: iso() });
+        return db.get<FingerprintRow>('SELECT * FROM fingerprints WHERE fingerprint = :fp', { fp })!;
+      },
+      setTicket(fp, ticketId) { db.run('UPDATE fingerprints SET ticket_id = :t WHERE fingerprint = :fp', { fp, t: ticketId }); },
+    },
+    messages: {
+      get: (id) => db.get<MessageRow>('SELECT * FROM messages WHERE id = :id', { id }),
+      insert(m) {
+        const id = m.id ?? ulid();
+        db.run(`INSERT INTO messages (id, channel, sink, external_id, to_addr, from_addr, subject, received_at, raw_uri, run_id)
+          VALUES (:id, :channel, :sink, :ext, :to, :from, :subject, :at, :raw, :run)`, {
+          id, channel: m.channel, sink: m.sink, ext: m.externalId ?? null, to: m.to, from: m.from ?? null,
+          subject: m.subject ?? null, at: m.receivedAt ?? iso(), raw: m.rawUri, run: m.runId ?? null,
+        });
+        return id;
+      },
+      list(q) {
+        const where: string[] = [];
+        if (q.sink) where.push('sink = :sink');
+        if (q.channel) where.push('channel = :channel');
+        if (q.to) where.push('lower(to_addr) = lower(:to)');
+        if (q.since) where.push('received_at >= :since');
+        if (q.runId) where.push('run_id = :run');
+        return db.all<MessageRow>(`SELECT * FROM messages ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY received_at, id`,
+          { sink: q.sink, channel: q.channel, to: q.to, since: q.since, run: q.runId });
+      },
+      deleteTo: (sink, to) => db.run('DELETE FROM messages WHERE sink = :sink AND lower(to_addr) = lower(:to) AND run_id IS NULL',
+        { sink, to }).changes,
     },
     prs: {
       get: (id) => db.get<PrRow>('SELECT * FROM prs WHERE id = :id', { id }),
@@ -226,6 +304,14 @@ export function createRepos(db: Db): Repos {
     findings: {
       get: (id) => db.get<FindingRow>('SELECT * FROM findings WHERE id = :id', { id }),
       byRun: (runId) => db.all<FindingRow>('SELECT * FROM findings WHERE run_id = :runId ORDER BY created_at, id', { runId }),
+      byTicket: (ticketId) => db.all<FindingRow>('SELECT * FROM findings WHERE ticket_id = :t ORDER BY created_at, id', { t: ticketId }),
+      unlabelled: (limit = 1000) => db.all<FindingRow>(
+        'SELECT * FROM findings WHERE confidence_label IS NULL AND ticket_id IS NULL ORDER BY created_at, id LIMIT :limit', { limit }),
+      label(id, l) {
+        db.run('UPDATE findings SET confidence_label = :l, replays_total = :t, replays_present = :p WHERE id = :id',
+          { id, l: l.label, t: l.replaysTotal, p: l.replaysPresent });
+      },
+      link(id, ticketId) { db.run('UPDATE findings SET ticket_id = :t WHERE id = :id', { id, t: ticketId }); },
       insert(f) {
         if (!f.evidenceIds.length) throw new Error('a finding must cite at least one evidence id');
         const id = ulid();

@@ -4,6 +4,7 @@ import { Cron } from 'croner';
 import { iso } from './clock.ts';
 import { CLOCK_KINDS } from './config/schema.ts';
 import { KEYS } from './control.ts';
+import { CLASSIFY_BATCH } from './jobs/classify.ts';
 import type { JobRegistry } from './jobs/registry.ts';
 import type { CoreContext } from './jobs/types.ts';
 
@@ -67,7 +68,30 @@ export function enqueueDueClockJobs(ctx: CoreContext, registry: JobRegistry, now
   return fired;
 }
 
-/** Queue work detection: handlers that enqueue from board state land with their milestones. */
-export function enqueueQueueWork(_ctx: CoreContext, _registry: JobRegistry): number {
-  return 0;
+/**
+ * Queue work detection (technical design, "Job handlers": queue jobs). classify: findings with no
+ * label and no ticket, oldest first, in batches of up to 10 (dedupe key classify:<first finding id>).
+ * Findings already in a queued or running classify job are skipped, and so are findings of a dead
+ * classify job, so a finding that keeps failing does not loop forever (it shows in basset jobs).
+ * Returns the number of jobs created.
+ */
+export function enqueueQueueWork(ctx: CoreContext, registry: JobRegistry): number {
+  let created = 0;
+  if (registry.get('classify')?.implemented) {
+    const busy = new Set<string>();
+    for (const state of ['queued', 'running', 'dead'] as const) {
+      for (const j of ctx.db.repos.jobs.list({ state, kind: 'classify', limit: 10_000 })) {
+        const p = JSON.parse(j.params) as { findings?: string[] };
+        for (const id of p.findings ?? (j.subject ? [j.subject] : [])) busy.add(id);
+      }
+    }
+    const todo = ctx.db.repos.findings.unlabelled(1000).filter((f) => !busy.has(f.id)).map((f) => f.id);
+    for (let i = 0; i < todo.length; i += CLASSIFY_BATCH) {
+      const batch = todo.slice(i, i + CLASSIFY_BATCH);
+      const res = ctx.queue.enqueue({ kind: 'classify', subject: batch[0]!, dedupeKey: `classify:${batch[0]}`,
+        params: { findings: batch }, createdBy: 'scheduler' });
+      if (res.created) created++;
+    }
+  }
+  return created;
 }

@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { HarnessResult, JobSpec, Outcome, ResultEnvelope, Role } from '@basset/plugin-api';
 import { toolsForRole } from '@basset/plugin-api';
-import { jsonSchemaFor, type PromptRole } from '@basset/prompts';
+import { jsonSchemaFor, type PromptTemplate } from '@basset/prompts';
 import type { BassetConfig } from './config/schema.ts';
 import type { JobRow } from './db/index.ts';
 import type { CoreContext } from './jobs/types.ts';
@@ -48,6 +48,10 @@ export interface RoleRunOptions {
   signal: AbortSignal;
   /** Job slots for the template. */
   slots?: Record<string, string>;
+  /** A sub-template to run instead of the role's own (e.g. classify.confirm). */
+  template?: PromptTemplate;
+  /** A pre-built <inputs> block (see renderPrompt). */
+  input?: string;
   mode?: string;
   /** Per-run MCP backends (e.g. the browser session). */
   handlers?: RunHandlers;
@@ -77,7 +81,8 @@ export async function runRole(ctx: CoreContext, o: RoleRunOptions): Promise<Role
   const resolved = resolveHarness(config, o.role);
   const harnessName = o.harness ?? resolved.harness;
   const adapter = ctx.harnesses.get(harnessName);
-  const prompt = renderPrompt(config, o.role, o.slots ?? {}, { mode: o.mode, db });
+  const template = o.template ?? (o.role as PromptTemplate);
+  const prompt = renderPrompt(config, template, o.slots ?? {}, { mode: o.mode, db, input: o.input });
   const runId = db.repos.runs.start({ jobId: o.job.id, role: o.role, harness: adapter.name, model: resolved.model,
     mode: o.mode ?? null, promptHash: prompt.hash });
   const workdir = join(dataDir(config), 'work', runId);
@@ -86,7 +91,7 @@ export async function runRole(ctx: CoreContext, o: RoleRunOptions): Promise<Role
   const spec: JobSpec = {
     jobId: o.job.id, runId, role: o.role, workdir,
     systemPrompt: prompt.systemPrompt, input: prompt.input,
-    resultSchema: jsonSchemaFor(o.role as PromptRole),
+    resultSchema: jsonSchemaFor(template),
     mcpServers: mcp,
     allowedTools: o.allowedTools ?? toolsForRole(o.role),
     model: resolved.model,

@@ -1,4 +1,4 @@
-# Architecture (as built through M3)
+# Architecture (as built through M4)
 
 **Rule:** deterministic code decides; models only propose. Only `@basset/harness` may call a model or a coding agent.
 
@@ -90,6 +90,7 @@ Agents never drive Playwright. The core owns the browser (`core/browser.ts`). Ea
 
 1. Seeds, pinned flows, the sitemap (`auto` tries `/sitemap.xml`) and `RouteSource` plugins come first.
 2. Then a breadth-first crawl runs as each account role, within `discovery.explore`. Paths are templated (`core/routes.ts`: numeric, UUID, hex, ULID and prefixed sequence ids become `:id`).
+   - A link that signs the account out (the demo's "Sign out") would leave every later page on the login screen. After each page the crawl asks `TargetAuth.isLoggedIn`; if the session ended, it signs back in and proposes that path as a denylist route for `basset map review` (fixed in M4: before, the `/settings/*` pages were never discovered).
 3. The `explore` role is called once per page whose template is not in `routes` yet.
 4. Risky controls go to `denylist` as `proposed`. `basset map review` activates or rejects them and edits route status and tasks.
 
@@ -105,6 +106,54 @@ Agents never drive Playwright. The core owns the browser (`core/browser.ts`). Ea
 
 **Fingerprints** (`core/fingerprint.ts`): `sha256(surface | route_template | kind | normalized_signature)`, normalized as the design says. `fixtures/demo-app/expected.yaml` holds each planted bug's fingerprint (`bun scripts/fingerprints.ts --write`), and the demo tests check that the detectors still produce them.
 
+## Classify, board, triage, metrics (M4)
+
+**classify** (`core/jobs/classify.ts`, `core/classify/*`). The queue scan (`enqueueQueueWork`) batches findings with no label and no ticket, oldest first, 10 per job (`classify:<first finding id>`). It skips findings already in a queued or running classify job, and findings of a dead one, so a finding that keeps failing does not loop. `basset tick` scans again after each drain, so findings a crawl produced are classified in the same tick. For each finding:
+
+1. **Exact match.** If its fingerprint already maps to a ticket, the finding is linked to it, the fingerprint's `seen_count` goes up, and the label is inherited from the ticket's primary finding. No replays, no model call.
+2. **Stage 1, confirm.** The finding is replayed `crawl.replays` times (`classify/stage1.ts`), each in a fresh logged-in context, through the Guard, with the signal collectors on. Evidence goes on a `classify.replay` run.
+   - Signal findings: present when the same fingerprint recurs. Probe findings: the probe is re-run on the finding's pinned flow (the probe run's mode is the flow id).
+   - AI findings: the `classify.confirm` judge (addendum 8) gets the claim, the original evidence and, per replay, the capture's evidence IDs, console and network lines, the page's trimmed DOM and the cited element's text. The classify role has no tool for viewing images, so screenshots are cited by ID for humans. Code counts one answer per replay number; `cannot_tell` is not present.
+   - Code sets the label: all present = confirmed, some = flaky, none = unconfirmed. `crawl.replays: 0` turns proof off (the sighting stands as confirmed).
+3. **Below `triage_min_label`:** no ticket (addendum 9).
+4. **Stage 2, dedupe.**
+   - `classify/candidates.ts` picks up to 5 tickets by fingerprint parts (surface, route, kind) plus token-Jaccard text similarity. Merged tickets and unrelated tickets are never candidates. The order is shuffled (seeded by the finding id).
+   - `classify/inputs.ts` builds the `<inputs>` block from `classify.md`'s own tags (addendum 19).
+   - A low-confidence answer counts as abstain. A `duplicate` must name a candidate, and is asked again with the subject and that candidate swapped and the other candidates reversed; it merges only when the second answer names the new finding.
+   - An archive needs a reason code; `previously_rejected` must cite a rejected verdict that exists. Otherwise the decision becomes abstain.
+   - The ticket is created (`(none) → new`, classify jobs only: addendum 11) and moved to `triage` (promote, abstain, disagreeing swap), `archived` (with the reason code) or `needs_human` (needs_design). Label, ticket, link and fingerprint are one transaction.
+5. **Repro script** for confirmed findings that got a ticket (`classify/repro.ts`, `@basset/browser` `compileRepro`; addendum 12): `repro/<ticket>.spec.ts` next to `basset.yaml`.
+   - Assertions: console message (normalized like fingerprints), failing request, dead link (cookie-less), axe rule, overflow selector at 375 px, two identical 2xx non-GET requests (double submit), a resubmit after reload or back (back and refresh), and the cited element's text for AI findings.
+   - The slow-network and two-tab probes, and AI findings whose replays disagree, get replay-only scripts (audited as `repro.replay_only`).
+   - `runRepro` runs a script with the Playwright test runner: `present` (it passed), `gone` (its assertion failed) or `error` (its steps no longer run). A script never holds a password: it reads `BASSET_BASE_URL` and `BASSET_STORAGE_STATE` (`writeStorageState` logs in through TargetAuth).
+
+The MCP `board.candidates` tool serves the same candidate picker. `{{verdicts.rejected_examples}}` and `{{verdicts.duplicate_examples}}` hold the 5 most recent human verdicts of each kind.
+
+**Gate 1.** `basset triage` (`cli/src/triage.ts`) walks tickets in `triage`, and `basset ui` (`@basset/review-ui`) offers the same actions in the browser. Both record verdicts with reasons through `board.decide`, with source `cli` or `ui`.
+- The review UI is Hono with server-rendered HTML. It listens on 127.0.0.1 only (a `node:http` adapter, the same on Bun and Node) and has no auth in v1.
+- Pages: the triage and needs-a-human lists, and a ticket page with the finding, evidence inline (screenshots, video, console, network and DOM excerpts, captured messages) and the history.
+- Every form carries a per-process token, and a post from another origin is refused, so another site cannot post decisions.
+
+**sync** (`core/jobs/sync.ts`). With `board.tracker: tracker-local` (the default) the board is the tracker and sync has nothing to do. With a Tracker plugin:
+- Sync pulls first. A person's state move is mapped through `board.state_map` (an external state that is already a TicketState name maps to itself) and applied as a Gate 1 decision, with source `tracker` and the reason taken from that person's latest comment.
+- A move the board does not allow, or cannot map, is refused, audited, and the board's state is pushed back.
+- Then tickets changed since the last push are upserted.
+- Code-host sync arrives with M6.
+
+**tracker-github** (`plugins-oss/src/tracker-github.ts`) mirrors tickets as GitHub issues:
+- An issue is found again by ticket id (plugin kv, and a hidden marker in the body).
+- The state is a `basset:<state>` label; terminal states close the issue; people's own labels are kept.
+- `pullChanges` reports state labels and comments added by anyone but the token's own account.
+- It is tested through the Tracker contract suite against a GitHub REST fixture (`plugins-oss/test/fixtures/github`).
+
+**Metrics and guard** (`core/metrics.ts`). `basset metrics [--since 14d]` prints the views; precision and duplicate rate take the window. Migration `0003_metrics_fix.sql` fixes two views:
+- `v_cost_per_accepted_bug` used to drop tickets from runs with no harness. Signal findings now count toward the model run of the same job, and probe findings toward harness `none`.
+- `v_coverage` returns 0, not NULL, before any visit.
+
+`guard` auto-pauses a crawler mode when its AI findings' precision over 14 days is below `limits.precision_pause_below`, with at least 20 verdicts (addendum 18), and audits `guard.precision_pause`.
+
+**Contract suites.** `@basset/plugin-api/testing` exports `describeTrackerContract` and `describeMessageSinkContract`. Plugin authors run them in their own CI with Vitest (a peer dependency of that entry point only).
+
 ## Design addenda
 
 These are decisions on gaps or contradictions between the design docs. The project owner made each one.
@@ -114,5 +163,31 @@ These are decisions on gaps or contradictions between the design docs. The proje
 3. **Credentials.** Real conformance runs need the harness CLIs, credentials and Docker. A case that cannot run is reported as blocked, never faked.
 4. **Injection fixture.** The demo app gains an `/inbox` page carrying a prompt injection, for H11 (M3).
 5. **Board.** Humans may reopen `wont_fix` and `archived` tickets to `triage`, with a reason. `merged` stays terminal. When M7's `recheck` finds a bug still present after a merge, it will open a new ticket linked to the old one instead of reopening it.
-6. **Prompts.** The finding-judge prompt is not copied: the technical design folds confirmation into `classify`, and how classify stage 2 asks its per-replay questions will be settled in M4. The renderer strips the doc's `  # ...` slot annotations.
+6. **Prompts.** The finding-judge prompt is not copied: the technical design folds confirmation into `classify`, and how classify asks its per-replay questions is settled by addendum 8. The renderer strips the doc's `  # ...` slot annotations.
 7. **`crawl.slow_ms`** (default 7000) fills `{{perf.slow_ms}}` in the functional mode block.
+8. **Confirm judge.** The prompt templates doc's finding judge (§Verifier A) is copied verbatim to `prompts/classify.confirm.md`, with its schema in `classify.confirm.schema.ts`.
+   - It runs as a `classify`-role sub-call (`runs.mode = 'confirm'`), with its own prompt hash, and only for AI findings.
+   - `classify.md` stays verbatim and is used for dedupe only (`mode` `dedupe` and `dedupe_swap`).
+   - A JSON Schema's `title` names its template, so the harness validates a sub-template's output with the right Zod schema.
+9. **`triage_min_label`.** A finding labelled below the minimum gets no ticket. It keeps its label and replay counts, and its fingerprint row is recorded with no ticket. There is no extra archive reason.
+10. **Double-submit probe** stays request-only (two identical non-GET requests answered 2xx).
+11. **`(none) → new`** is allowed only for `job:<id>` actors whose job kind is `classify`. M7's recheck will widen it.
+12. **Repro scripts** are Playwright test files in a Basset-owned directory (`repro/` beside `basset.yaml`), run by the core. A script asserts the bad behavior, so it passes while the bug is present. For AI findings it asserts the cited element's text that every replay recorded; when replays disagree, the script is replay-only.
+13. **"Three consecutive days" in CI.**
+    - Every PR runs three simulated days on the demo app (frozen clock): discovery, then each day one `crawl.ui` per crawlable route, `probe.timing`, and classify. Model roles are stand-ins: a generic scripted crawler that fills and submits forms and files no AI findings, a judge that says present, and dedupe that promotes. This proves the pipeline, not model judgment.
+    - Conformance case M4D runs the same scenario with real models, on the manual conformance workflow. It reports blocked without signed-in CLIs or the demo app.
+    - Each day must bring at least 80% of the planted UI bugs to `triage`, and no finding on a decoy route may reach a ticket unless it is a planted bug.
+14. **Notification flows** (M5) gain optional fields; see the M5 section once built.
+15. **Scout.** The design's M3 scout (capability probe, scout agent, facts, `{{notes.environment}}`) is not built yet; it is an outstanding M3 item. The design's M5 line "scout records and verifies notification facts" depends on it and is skipped for now.
+16. **Demo app** (M5) gains a planted `missing_within_window` bug.
+17. **Sink config** (M5): `notifications.sink_options` and `notifications.sms_webhook`.
+18. **Guard precision** counts only tickets whose primary finding came from a `crawl_ui` run, grouped by mode. Hard signals are always on whatever the mode, and probe "modes" are flow ids.
+19. **Implementation calls made in M4:**
+    - The core builds `classify`'s `<inputs>` block structurally from the template's own tags: one `<candidate>` element per candidate, descriptive slots filled with the fields they name, data XML-escaped. The instructions, and so the prompt hash, are unchanged.
+    - Abstain (including any low-confidence answer) goes to `triage`; `needs_design` goes to `needs_human`.
+    - An exact fingerprint match links the finding with no replays and no model call; its label is inherited.
+    - Classify writes no verdict rows (verdicts are human decisions), so `v_duplicate_rate` counts human duplicate verdicts.
+    - Replays reuse the configured account in a fresh context; Basset does not provision "fresh accounts".
+    - `tracker-local` is the core's own board, not a plugin; the Tracker contract runs on `tracker-github`.
+    - The GitHub fixture is hand-built from GitHub's documented REST response shapes, because live recording needs a token.
+

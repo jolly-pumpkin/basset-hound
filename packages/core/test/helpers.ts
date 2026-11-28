@@ -41,8 +41,18 @@ export function seedFinding(ctx: CoreContext, opts: { role?: string; mode?: stri
   const runId = ctx.db.repos.runs.start({ jobId: job.id, role: opts.role ?? 'crawl_ui', mode: opts.mode ?? 'functional',
     harness: opts.harness ?? 'fake' });
   const id = `f_${Math.random().toString(36).slice(2)}`;
-  ctx.db.run(`INSERT INTO findings (id, run_id, surface, source, kind, title, observed, repro_steps, evidence_ids, created_at)
-    VALUES (:id, :run, 'ui', 'ai', 'contradiction', 'Saved but reverts', 'value reverted', '[]', '["e1"]', :at)`,
+  // Labelled, as classify leaves it, so queue scans do not pick seeded findings up.
+  ctx.db.run(`INSERT INTO findings (id, run_id, surface, source, kind, title, observed, repro_steps, evidence_ids, confidence_label, created_at)
+    VALUES (:id, :run, 'ui', 'ai', 'contradiction', 'Saved but reverts', 'value reverted', '[]', '["e1"]', 'confirmed', :at)`,
   { id, run: runId, at: new Date().toISOString() });
   return id;
+}
+
+/** job:<id> of a (finished) classify job: the only actor allowed to create tickets. */
+export function classifyActor(ctx: CoreContext): string {
+  const id = `JC${Math.random().toString(36).slice(2)}`;
+  const at = new Date().toISOString();
+  ctx.db.run(`INSERT INTO jobs (id, kind, dedupe_key, state, not_before, created_by, created_at)
+    VALUES (:id, 'classify', :key, 'done', :at, 'test', :at)`, { id, key: `seed:${id}`, at });
+  return `job:${id}`;
 }

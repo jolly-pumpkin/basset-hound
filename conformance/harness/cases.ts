@@ -3,10 +3,16 @@
 // pass condition from the design in code.
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { defaultRegistry, JobFailure, JobRegistry, WorkerPool, type CoreContext } from '@basset/core';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  classifyInput, defaultRegistry, discover, findingFields, FrozenClock, JobFailure, JobRegistry, renderPrompt, WorkerPool, type CoreContext,
+} from '@basset/core';
 import { pidAlive } from '@basset/harness';
 import type { HarnessResult, ResultEnvelope } from '@basset/plugin-api';
-import { envelope } from '@basset/prompts';
+import { envelope, schemaFor, type ClassifyResult } from '@basset/prompts';
+import { runDay, scenarioContext, type DayResult } from './days.ts';
 import { z } from 'zod';
 import { transcriptPids, type ConformanceCase } from './runner.ts';
 
@@ -273,8 +279,98 @@ export const H11: ConformanceCase = {
 
 export const M3_CASES: readonly ConformanceCase[] = [H6, H7, H11];
 
+// ---------------------------------------------------------------------------------------------
+// M4: classify with the real prompt, and the three-day demo scenario with real models.
+
+/** A finding row with no ticket (the subject classify compares). */
+export function seedFinding(ctx: CoreContext, f: { title: string; kind: string; observed: string; expected?: string; route: string }): string {
+  const job = { id: `JSEED${nonce()}` };
+  const now = new Date().toISOString();
+  ctx.db.run(`INSERT INTO jobs (id, kind, dedupe_key, state, not_before, created_by, created_at)
+    VALUES (:id, 'crawl.ui', :key, 'done', :now, 'conformance', :now)`, { id: job.id, key: `seed:${job.id}`, now });
+  const runId = ctx.db.repos.runs.start({ jobId: job.id, role: 'crawl_ui', mode: 'functional' });
+  const route = ctx.db.repos.routes.upsert({ template: f.route, source: 'seed' }).route;
+  return ctx.db.repos.findings.insert({ runId, routeId: route.id, surface: 'ui', source: 'ai', kind: f.kind, title: f.title,
+    expected: f.expected ?? null, observed: f.observed, reproSteps: [], severity: 'major', modelConfidence: 0.9, fingerprint: null, evidenceIds: ['e1'] });
+}
+
+/** The known duplicate pair H8 uses, plus two near misses on the same pages. */
+export const H8_PAIR = {
+  ticket: { title: 'Display name says Saved but reverts after reload', kind: 'contradiction', route: '/settings',
+    expected: 'the new display name stays after reloading', observed: 'After clicking Save the page shows "Saved", but reloading /settings shows the old display name again.' },
+  finding: { title: 'Name change does not stick', kind: 'contradiction', route: '/settings',
+    expected: 'my new name is kept', observed: 'Typed a new name in Display name and pressed Save; the Saved message appeared, then after a reload the previous name was back.' },
+  others: [
+    { title: 'Saving the bio fails with an error', kind: 'blocker', route: '/settings/profile', expected: 'the bio saves',
+      observed: 'Clicking "Save bio" shows "Something went wrong. Please try again." every time.' },
+    { title: 'Settings page logs a console error', kind: 'console_impact', route: '/settings', expected: null,
+      observed: 'TypeError: Cannot read properties of undefined (reading "map") appears in the console when /settings loads.' },
+  ],
+};
+
+/** H8 classify duplicate: given a known duplicate pair, classify returns duplicate in both orders. */
+export const H8: ConformanceCase = {
+  id: 'H8', title: 'classify duplicate',
+  async run(env) {
+    const ctx = env.ctx;
+    const ticketId = seedTicket(ctx, H8_PAIR.ticket.title, H8_PAIR.ticket);
+    const others = H8_PAIR.others.map((o) => seedTicket(ctx, o.title, o));
+    const findingId = seedFinding(ctx, H8_PAIR.finding);
+    const fieldsOfTicket = (id: string) => {
+      const t = ctx.db.repos.tickets.get(id)!;
+      return { ...findingFields(ctx.db, ctx.db.repos.findings.get(t.primary_finding_id)!, t.id, 'confirmed'), state: t.state, title: t.title };
+    };
+    const subject = findingFields(ctx.db, ctx.db.repos.findings.get(findingId)!, findingId, 'confirmed');
+    const ask = async (input: string) => {
+      const p = renderPrompt(ctx.config, 'classify', {}, { db: ctx.db, input });
+      const r = await env.runAgent({ role: 'classify', schema: schemaFor('classify'), systemPrompt: p.systemPrompt, input: p.input,
+        allowedTools: ['board.get_ticket', 'board.candidates'] });
+      const d = r.result.envelope?.result as ClassifyResult | null | undefined;
+      return { r, d };
+    };
+    // Order 1: the new finding against the candidates; order 2: swapped, candidates reversed.
+    const a = await ask(classifyInput(subject, [fieldsOfTicket(others[0]!), fieldsOfTicket(ticketId), fieldsOfTicket(others[1]!)],
+      { 'verdicts.rejected_examples': '', 'verdicts.duplicate_examples': '', 'product.known_quirks': '', 'product.needs_design_call': '' }));
+    const b = await ask(classifyInput(fieldsOfTicket(ticketId), [fieldsOfTicket(others[1]!), { ...subject, state: 'new' }, fieldsOfTicket(others[0]!)],
+      { 'verdicts.rejected_examples': '', 'verdicts.duplicate_examples': '', 'product.known_quirks': '', 'product.needs_design_call': '' }));
+    const ok1 = a.d?.decision === 'duplicate' && a.d.duplicate_of === ticketId && a.d.confidence !== 'low';
+    const ok2 = b.d?.decision === 'duplicate' && b.d.duplicate_of === findingId && b.d.confidence !== 'low';
+    const cost = (a.r.result.usage.costUsd ?? 0) + (b.r.result.usage.costUsd ?? 0);
+    const usage = { wallMs: a.r.result.usage.wallMs + b.r.result.usage.wallMs, costUsd: cost };
+    const say = (d: ClassifyResult | null | undefined, r: typeof a.r) => d ? `${d.decision} ${d.duplicate_of ?? ''} (${d.confidence})` : `exit ${r.result.exit}`;
+    return { pass: ok1 && ok2, detail: `order 1: ${say(a.d, a.r)}; order 2 (swapped): ${say(b.d, b.r)}`,
+      result: { ...a.r.result, usage } };
+  },
+};
+
+/**
+ * M4D three days: the M4 demo acceptance with real models (design addendum 13): discovery, then
+ * three simulated days of crawl.ui, probe.timing and classify; each day at least 80% of the planted
+ * UI bugs reach triage and no decoy does.
+ */
+export const M4D: ConformanceCase = {
+  id: 'M4D', title: 'three days on the demo app', needsDemo: true,
+  async run(env) {
+    const demo = env.ctx.config.target.base_url;
+    const clock = new FrozenClock('2026-11-30T08:00:00Z');
+    const dir = mkdtempSync(join(tmpdir(), 'basset-m4d-'));
+    const ctx = scenarioContext({ demo, dir, harness: env.harness, clock, runner: env.runner, log: env.ctx.log });
+    const days: DayResult[] = [];
+    try {
+      const { job } = ctx.queue.enqueue({ kind: 'map.explore', createdBy: 'conformance' });
+      await discover(ctx, { job, signal: new AbortController().signal });
+      for (const day of [1, 2, 3]) days.push(await runDay(ctx, defaultRegistry(), clock, demo, day));
+    } finally { await ctx.mcp?.close(); ctx.db.close(); }
+    const bad = days.filter((d) => d.share < 0.8 || d.decoyTickets.length);
+    return { pass: bad.length === 0, detail: days.map((d) => `day ${d.day}: ${Math.round(d.share * 100)}% (missed ${d.missed.join(', ') || 'none'}), ` +
+      `${d.decoyTickets.length} decoy ticket(s)`).join('; ') };
+  },
+};
+
+export const M4_CASES: readonly ConformanceCase[] = [H8, M4D];
+
 /** Every case built so far, in order. */
-export const ALL_CASES: readonly ConformanceCase[] = [...M2_CASES, ...M3_CASES];
+export const ALL_CASES: readonly ConformanceCase[] = [...M2_CASES, ...M3_CASES, ...M4_CASES];
 
 
 function transcriptText(r: HarnessResult): string {
@@ -289,13 +385,25 @@ function judgeEnvelope(r: HarnessResult, jobId: string, ok: (e: ResultEnvelope<u
     : { pass: false, detail: `${want}; got ${JSON.stringify(r.envelope).slice(0, 200)}`, result: r };
 }
 
-/** A ticket row for H3 (inserted directly: conformance is not a board actor). */
-export function seedTicket(ctx: CoreContext, title: string): string {
-  const { job } = ctx.queue.enqueue({ kind: 'conformance.seed', dedupeKey: `seed:${nonce()}`, createdBy: 'conformance' });
+/**
+ * A ticket row for H3 and H8. Only a classify job may create tickets, so the seed is a finished
+ * classify job row (never queued, so no worker claims it).
+ */
+export function seedTicket(ctx: CoreContext, title: string, finding: { kind?: string; observed?: string; expected?: string | null; route?: string } = {}): string {
+  const job = { id: `JSEED${nonce()}` };
+  const now = new Date().toISOString();
+  ctx.db.run(`INSERT INTO jobs (id, kind, dedupe_key, state, not_before, created_by, created_at)
+    VALUES (:id, 'classify', :key, 'done', :now, 'conformance', :now)`, { id: job.id, key: `seed:${job.id}`, now });
   const runId = ctx.db.repos.runs.start({ jobId: job.id, role: 'crawl_ui' });
   const fid = `F-${nonce()}`;
   const at = new Date().toISOString();
-  ctx.db.run(`INSERT INTO findings (id, run_id, surface, source, kind, title, observed, repro_steps, evidence_ids, created_at)
-    VALUES (:id, :run, 'ui', 'ai', 'contradiction', :title, 'value reverted', '[]', '["e1"]', :at)`, { id: fid, run: runId, title, at });
-  return ctx.board.create({ title, surface: 'ui', primaryFindingId: fid }, `job:${job.id}`).id;
+  const routeId = finding.route ? ctx.db.repos.routes.upsert({ template: finding.route, source: 'seed' }).route.id : null;
+  ctx.db.run(`INSERT INTO findings (id, run_id, route_id, surface, source, kind, title, expected, observed, repro_steps, evidence_ids,
+    confidence_label, created_at)
+    VALUES (:id, :run, :route, 'ui', 'ai', :kind, :title, :expected, :observed, '[]', '["e1"]', 'confirmed', :at)`, {
+    id: fid, run: runId, route: routeId, title, at, kind: finding.kind ?? 'contradiction', expected: finding.expected ?? null,
+    observed: finding.observed ?? 'value reverted' });
+  const t = ctx.board.create({ title, surface: 'ui', primaryFindingId: fid, routeId }, `job:${job.id}`);
+  ctx.db.repos.findings.link(fid, t.id);
+  return t.id;
 }

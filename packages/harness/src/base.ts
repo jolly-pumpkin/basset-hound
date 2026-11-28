@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import type {
   HarnessAdapter, HarnessCapabilities, HarnessResult, JobSpec, ResultEnvelope,
 } from '@basset/plugin-api';
-import { isPromptRole, schemaFor } from '@basset/prompts';
+import { isPromptRole, schemaFor, schemaForJson } from '@basset/prompts';
 import type { z } from 'zod';
 import { extractLastJsonObject } from './json.ts';
 import { LocalRunner, type ProcessRunner, type ProcessSpec, type RunningProcess } from './process.ts';
@@ -26,8 +26,11 @@ export function repairMessage(error: string): string {
   return `Your last message did not match the schema: ${error}. Reply with only the corrected JSON.`;
 }
 
-export type SchemaResolver = (role: string) => z.ZodType | undefined;
-export const defaultSchemas: SchemaResolver = (role) => (isPromptRole(role) ? schemaFor(role) : undefined);
+/** The Zod schema a run's output is validated with. `resultSchema` (the JobSpec's) names a
+ * sub-template in its title (e.g. classify.confirm); otherwise the role's schema applies. */
+export type SchemaResolver = (role: string, resultSchema?: Record<string, unknown>) => z.ZodType | undefined;
+export const defaultSchemas: SchemaResolver = (role, resultSchema) =>
+  schemaForJson(resultSchema) ?? (isPromptRole(role) ? schemaFor(role) : undefined);
 
 export interface BaseAdapterOptions {
   runner?: ProcessRunner;
@@ -104,7 +107,7 @@ export abstract class BaseAdapter implements HarnessAdapter {
 
   async run(spec: JobSpec, signal: AbortSignal): Promise<HarnessResult> {
     const started = Date.now();
-    const schema = this.schemas(spec.role);
+    const schema = this.schemas(spec.role, spec.resultSchema);
     if (!schema) throw new Error(`${this.name}: no result schema for role '${spec.role}'`);
 
     // 1. Instruction files: the stable part, identical across harnesses.

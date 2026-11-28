@@ -71,3 +71,12 @@ export interface FindingRow {
   model_confidence: number | null; confidence_label: string | null; replays_total: number; replays_present: number;
   fingerprint: string | null; ticket_id: string | null; evidence_ids: string; created_at: string;
 }
+
+export interface FingerprintRow {
+  fingerprint: string; first_finding_id: string; ticket_id: string | null; seen_count: number; last_seen_at: string;
+}
+
+export interface MessageRow {
+  id: string; channel: 'email' | 'sms'; sink: string; external_id: string | null; to_addr: string; from_addr: string | null;
+  subject: string | null; received_at: string; raw_uri: string; run_id: string | null;
+}

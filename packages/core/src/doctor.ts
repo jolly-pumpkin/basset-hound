@@ -16,7 +16,7 @@ export interface Check { name: string; status: CheckStatus; detail: string }
 /** Plugins named in the design that are not built yet, and the milestone they land in. */
 export const UNBUILT_PLUGINS: Record<string, string> = {
   'notifier-console': 'a later milestone', 'notifier-webhook': 'a later milestone',
-  'sink-mailpit': 'M5', 'sink-sms-webhook': 'M5', 'tracker-github': 'M4', 'codehost-github': 'M6',
+  'sink-mailpit': 'M5', 'sink-sms-webhook': 'M5', 'codehost-github': 'M6',
   'routes-openapi': 'a later milestone', 'routes-nextjs': 'a later milestone',
 };
 

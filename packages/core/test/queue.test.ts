@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Board, runGuard, type JobRow } from '../src/index.ts';
 import { runGuard as guard } from '../src/jobs/guard.ts';
-import { seedFinding, testContext } from './helpers.ts';
+import { classifyActor, seedFinding, testContext } from './helpers.ts';
 
 const WORKER = fileURLToPath(new URL('./fixtures/claim-worker.ts', import.meta.url));
 
@@ -61,7 +61,7 @@ describe('queue', () => {
   it('failure backs off 5 min × attempts, then goes dead and moves the subject ticket to needs_human', () => {
     const ctx = testContext(); cleanups.push(ctx.cleanup);
     const board = new Board(ctx.db);
-    const t = board.create({ title: 't', surface: 'ui', primaryFindingId: seedFinding(ctx) }, 'job:c');
+    const t = board.create({ title: 't', surface: 'ui', primaryFindingId: seedFinding(ctx) }, classifyActor(ctx));
     board.transition(t.id, 'triage', 'job:c');
     board.decide(t.id, 'approve', { actor: 'human:a' });
     board.transition(t.id, 'fixing', 'job:fix');
@@ -117,10 +117,10 @@ describe('queue', () => {
     await new Promise((r) => p.once('exit', r));
     expect(ctx.db.repos.jobs.get(job.id)).toMatchObject({ state: 'running', lease_owner: 'doomed' });
     // Lease still valid: guard leaves it alone.
-    expect(guard(ctx)).toEqual({ requeued: 0, dead: 0 });
+    expect(guard(ctx)).toEqual({ requeued: 0, dead: 0, paused: [] });
     // Simulate the 120 s lease running out.
     ctx.db.run('UPDATE jobs SET lease_until = :t WHERE id = :id', { id: job.id, t: new Date(Date.now() - 1000).toISOString() });
-    expect(runGuard(ctx)).toEqual({ requeued: 1, dead: 0 });
+    expect(runGuard(ctx)).toEqual({ requeued: 1, dead: 0, paused: [] });
     expect(ctx.db.repos.jobs.get(job.id)).toMatchObject({ state: 'queued', lease_owner: null, attempts: 1 });
     expect(ctx.db.repos.jobs.get(job.id)!.error).toMatch(/lease expired/);
   }, 30_000);

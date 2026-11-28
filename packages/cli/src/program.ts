@@ -3,13 +3,15 @@
 import { userInfo } from 'node:os';
 import { Command, CommanderError } from 'commander';
 import {
-  assertSafeTarget, BassetError, configJsonSchema, createContext, CRAWL_MODES, defaultRegistry, deploymentSlots, discover, doctor, pluginsFor,
+  assertSafeTarget, BassetError, configJsonSchema, createContext, CRAWL_MODES, defaultRegistry, deploymentSlots, discover, doctor, formatMetrics,
+  metrics, parseSince, pluginsFor,
   JobFailedError, loadConfig, PausedError, renderPrompt, startDaemon, tick, UserError, WorkerPool,
   type CoreContext, type JobRow, type JobRegistry, type LoadedConfig,
 } from '@basset/core';
 import { ALL_CASES, reportMarkdown, runSuite, writeReport } from '@basset/conformance';
 import { readTemplate, readModeBlocks, slotsIn, type PromptRole } from '@basset/prompts';
 import { reviewMap, terminalPrompt } from './review.ts';
+import { triage } from './triage.ts';
 
 export interface Io {
   out(s: string): void;
@@ -266,6 +268,36 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
           throw new UserError(`Unknown ticket action '${action}' (approve, reject, wontfix, dup, reopen)`);
       }
       emit(t, () => `${t.id} -> ${t.state}`);
+    }));
+
+  program.command('triage')
+    .description("Walk tickets in triage: approve, won't fix, reject (false positive, with reason), duplicate of")
+    .action(() => withContext(async (ctx) => {
+      const ask = deps.prompt ?? terminalPrompt(io);
+      const r = await triage(ctx, ask, io, { actor: human() });
+      emit(r, () => `${r.reviewed} decided (${r.approved} approved, ${r.rejected} rejected, ${r.wont_fix} won't fix, ` +
+        `${r.duplicates} duplicates), ${r.skipped} skipped`);
+    }));
+
+  program.command('metrics')
+    .description('Print precision, duplicate rate, fixer yield, cost, human load, coverage')
+    .option('--since <window>', 'window for precision and duplicate rate, e.g. 14d', '14d')
+    .action((opts: { since?: string }) => withContext((ctx) => {
+      const m = metrics(ctx.db, parseSince(opts.since));
+      emit(m, () => formatMetrics(m));
+    }));
+
+  program.command('ui')
+    .description('Serve the review UI on 127.0.0.1 (Gate 1 with evidence inline)')
+    .option('--port <n>', 'port (default review_ui.port)')
+    .action((opts: { port?: string }) => withContext(async (ctx) => {
+      const { serveReviewUi } = await import('@basset/review-ui');
+      const server = await serveReviewUi(ctx, { port: opts.port ? Number(opts.port) : ctx.config.review_ui.port, actor: human() });
+      io.err(`review UI on ${server.url} (Ctrl-C to stop)`);
+      await new Promise<void>((resolve) => {
+        const stop = () => { void server.close().then(resolve); };
+        process.once('SIGINT', stop); process.once('SIGTERM', stop);
+      });
     }));
 
   const pauseTarget = (ctx: CoreContext, target?: string) => {

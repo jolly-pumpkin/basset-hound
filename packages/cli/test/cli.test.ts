@@ -46,6 +46,7 @@ function seedTriageTicket(): string {
   const board = new Board(db);
   const t = board.create({ title: 'Saved but reverts', surface: 'ui', primaryFindingId: fid }, 'job:J1');
   board.transition(t.id, 'triage', 'job:J1');
+  db.run("UPDATE findings SET confidence_label = 'confirmed', ticket_id = :t WHERE id = :fid", { t: t.id, fid });   // as classify does
   db.close();
   return t.id;
 }
@@ -209,5 +210,38 @@ describe('basset CLI', () => {
     db2.close();
     const list = await cli('--json', 'map', 'list', '--status', 'pinned');
     expect(JSON.parse(list.out).map((r: { path_template: string }) => r.path_template)).toContain('/billing');
+  });
+
+  it('triage walks tickets in triage and records verdicts with reasons', async () => {
+    const db = openDb(join(dir, 'basset.db'));
+    db.run("UPDATE tickets SET state = 'archived' WHERE state = 'triage'");   // only this test's tickets
+    db.close();
+    const a = seedTriageTicket(); const b = seedTriageTicket(); const c = seedTriageTicket();
+    // a: reject (asks again until a reason is given); b: duplicate of a; c: approve.
+    const answers = ['r', '', 'intended behavior', 'd', a, '', 'a', 'looks real'];
+    let out = ''; let err = '';
+    Object.assign(process.env, ENV);
+    const code = await main(['--config', cfg, '--as', 'tester', 'triage'], {
+      io: { out: (x) => { out += x + '\n'; }, err: (x) => { err += x + '\n'; } },
+      prompt: async () => answers.shift() ?? 'q',
+    });
+    expect(code, err).toBe(0);
+    expect(out).toMatch(/3 decided \(1 approved, 1 rejected, 0 won't fix, 1 duplicates\)/);
+    expect(err).toMatch(/Saved but reverts/);
+    const db2 = openDb(join(dir, 'basset.db'));
+    expect(db2.repos.tickets.verdicts(a)[0]).toMatchObject({ verdict: 'rejected', reason: 'intended behavior', decided_by: 'human:tester', source: 'cli' });
+    expect(db2.repos.tickets.get(b)).toMatchObject({ state: 'archived', duplicate_of: a });
+    expect(db2.repos.tickets.verdicts(c)[0]).toMatchObject({ verdict: 'accepted', reason: 'looks real' });
+    db2.close();
+  });
+
+  it('metrics prints the numbers and --json returns them', async () => {
+    const r = await cli('metrics');
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/Precision by crawler role and mode/);
+    expect(r.out).toMatch(/Duplicate rate: /);
+    const j = await cli('--json', 'metrics', '--since', '30d');
+    expect(JSON.parse(j.out)).toMatchObject({ window_days: 30, coverage: { routes: expect.any(Number) } });
+    expect((await cli('metrics', '--since', 'soon')).code).toBe(1);
   });
 });

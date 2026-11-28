@@ -12,7 +12,8 @@ export interface TickResult { clock: number; queued: number; ranMs: number }
 
 /**
  * One pass: enqueue due clock slots since the last tick, enqueue queue work, run workers
- * until the queue is empty or maxSeconds passes. Job failures are recorded in the db only.
+ * until the queue is empty or maxSeconds passes (rescanning for queue work the jobs produced).
+ * Job failures are recorded in the db only.
  */
 export async function tick(ctx: CoreContext, registry: JobRegistry,
   opts: { maxSeconds?: number; pool?: PoolOptions } = {}): Promise<TickResult> {
@@ -20,12 +21,21 @@ export async function tick(ctx: CoreContext, registry: JobRegistry,
   const fired = enqueueDueClockJobs(ctx, registry);
   const queued = enqueueQueueWork(ctx, registry);
   ctx.db.repos.settings.set(KEYS.lastTick, iso(ctx.clock.now()));
-  const pool = new WorkerPool(ctx, registry, { pollMs: 100, ...opts.pool });
   const deadline = opts.maxSeconds ? started + opts.maxSeconds * 1000 : undefined;
-  await pool.run({ stopWhenIdle: true, deadline });
-  if (deadline && Date.now() >= deadline) pool.stop();
-  await pool.drain();
-  return { clock: fired.filter((f) => f.created).length, queued, ranMs: Date.now() - started };
+  let total = queued;
+  // Jobs can produce queue work (crawls produce findings to classify): scan again after each
+  // drain, until a scan finds nothing or the deadline passes.
+  for (let pass = 0; pass < 10; pass++) {
+    const pool = new WorkerPool(ctx, registry, { pollMs: 100, ...opts.pool });
+    await pool.run({ stopWhenIdle: true, deadline });
+    if (deadline && Date.now() >= deadline) pool.stop();
+    await pool.drain();
+    if (deadline && Date.now() >= deadline) break;
+    const more = enqueueQueueWork(ctx, registry);
+    if (!more) break;
+    total += more;
+  }
+  return { clock: fired.filter((f) => f.created).length, queued: total, ranMs: Date.now() - started };
 }
 
 export interface DaemonHandle {
