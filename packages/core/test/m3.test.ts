@@ -2,10 +2,16 @@
 // parsing, crawl.ui fan-out per surface, and basset map review.
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  candidateRoutes, defaultRegistry, enqueueDueClockJobs, fingerprint, normalizeText, parseSitemap, pickMode, pickRoute, rng,
+  candidateRoutes, defaultRegistry, HARNESS_ENV, enqueueDueClockJobs, fingerprint, normalizeText, parseSitemap, pickMode, pickRoute, rng,
   templatePath, type RouteRow,
 } from '../src/index.ts';
 import { testContext } from './helpers.ts';
+
+describe('harness credentials', () => {
+  it('harnesses run on their CLI login: no API key is passed into a sandbox', () => {
+    expect(Object.values(HARNESS_ENV).flat().filter((k) => /API_KEY/.test(k))).toEqual([]);
+  });
+});
 
 describe('fingerprint', () => {
   it('normalizes numbers, UUIDs and hex in console and network signatures', () => {

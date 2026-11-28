@@ -1,25 +1,20 @@
 name: conformance
 
-# Harness conformance (technical design: "Harness conformance, H1 to H11 per adapter, nightly and
-# on harness or prompt changes"). Real model calls: needs the ANTHROPIC_API_KEY and OPENAI_API_KEY
-# repository secrets. A harness without credentials is reported as blocked, and the job fails.
+# Harness conformance (technical design: "Harness conformance, H1 to H11 per adapter"). Harnesses
+# run on their CLI's own login (claude auth login, codex login), never on API keys, so this only
+# works on a runner where both CLIs are signed in (a self-hosted runner, label `basset-harness`).
+# On demand only. A harness that is not signed in is reported as blocked, and the job fails.
 
 on:
-  schedule:
-    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       cases:
         description: 'comma-separated case ids (default: all built cases)'
         required: false
-  push:
-    branches: [main, 'claude/**']
-    paths:
-      - 'packages/harness/**'
-      - 'packages/mcp-server/**'
-      - 'prompts/**'
-      - 'conformance/**'
-      - 'docker/**'
+      runner:
+        description: 'docker (per-role sandboxes) or local'
+        required: false
+        default: docker
 
 permissions:
   contents: read
@@ -31,7 +26,7 @@ concurrency:
 jobs:
   harness:
     name: ${{ matrix.harness }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, basset-harness]
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -52,8 +47,6 @@ jobs:
           docker build -t basset/egress-proxy -f egress-proxy.Dockerfile .
           docker build -t basset/crawl -f crawl.Dockerfile .
           docker build -t basset/classify -f classify.Dockerfile .
-      - name: harness CLIs on the host (health checks)
-        run: npm install -g @anthropic-ai/claude-code@2.1.332 @openai/codex@0.172.0
       - name: demo app (H6, H7, H11)
         working-directory: fixtures/demo-app
         run: |
@@ -62,10 +55,8 @@ jobs:
           (DEMO_TEST_ENDPOINTS=1 bun run start > /tmp/demo.log 2>&1 &)
           for i in $(seq 1 60); do curl -sf http://localhost:3100/login > /dev/null && break; sleep 1; done
       - name: basset harness test ${{ matrix.harness }} --report
-        run: bun run basset harness test ${{ matrix.harness }} --report conformance-reports ${{ inputs.cases && format('--cases {0}', inputs.cases) || '' }}
+        run: bun run basset harness test ${{ matrix.harness }} --runner ${{ inputs.runner || 'docker' }} --report conformance-reports ${{ inputs.cases && format('--cases {0}', inputs.cases) || '' }}
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           BASSET_LOG_LEVEL: warn
       - uses: actions/upload-artifact@v4
         if: always()

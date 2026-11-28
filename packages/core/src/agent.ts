@@ -14,10 +14,14 @@ import type { CoreContext } from './jobs/types.ts';
 import type { RunHandlers } from './mcp.ts';
 import { renderPrompt } from './prompts.ts';
 
-/** Role-scoped credentials each harness needs inside its sandbox (from the daemon's env). */
+/**
+ * Environment passed to each harness inside its sandbox. Harnesses run on their CLI's own login
+ * (claude auth login / codex login), which the adapters copy into the run; the only variable passed
+ * through is Claude Code's CLI token from `claude setup-token`, for machines without a login file.
+ */
 export const HARNESS_ENV: Record<string, string[]> = {
-  'claude-code': ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'],
-  codex: ['OPENAI_API_KEY', 'CODEX_API_KEY'],
+  'claude-code': ['CLAUDE_CODE_OAUTH_TOKEN'],
+  codex: [],
 };
 
 export function dataDir(config: BassetConfig): string { return dirname(config.db); }

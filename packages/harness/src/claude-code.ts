@@ -3,13 +3,27 @@
 //          --mcp-config <file> --allowedTools <list> [--max-budget-usd n] [--model m] [--resume id]
 // The input goes on stdin. The final `result` event carries structured_output (absent when the
 // run declined), session_id, total_cost_usd and usage.
-import { writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { HarnessCapabilities, JobSpec } from '@basset/plugin-api';
 import { BaseAdapter, type Attempt, type BaseAdapterOptions, type ParsedRun, type PreparedFiles, type StreamState } from './base.ts';
 import type { ProcessSpec } from './process.ts';
 import { isMcpTool, wireToolName } from './tools.ts';
+
+/**
+ * The CLI's own login (claude auth login), copied into a home directory the sandbox can read:
+ * ~/.claude/.credentials.json and ~/.claude.json. Local runs use the real home as is.
+ */
+export function copyClaudeLogin(home: string, from = homedir()): string {
+  mkdirSync(join(home, '.claude'), { recursive: true });
+  for (const rel of [join('.claude', '.credentials.json'), '.claude.json']) {
+    const src = join(from, rel);
+    if (existsSync(src)) copyFileSync(src, join(home, rel));
+  }
+  return home;
+}
 
 export class ClaudeCodeAdapter extends BaseAdapter {
   readonly name = 'claude-code';
@@ -27,7 +41,6 @@ export class ClaudeCodeAdapter extends BaseAdapter {
     } catch (e) {
       return { ok: false, detail: `claude CLI unavailable: ${(e as Error).message.split('\n')[0]}` };
     }
-    if (process.env.ANTHROPIC_API_KEY) return { ok: true, version, detail: 'ANTHROPIC_API_KEY in environment' };
     let out = '';
     try {
       out = execFileSync(this.bin, ['auth', 'status'], { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -36,7 +49,7 @@ export class ClaudeCodeAdapter extends BaseAdapter {
     try { status = JSON.parse(out) as typeof status; } catch { /* not JSON */ }
     return status.loggedIn
       ? { ok: true, version, detail: `authenticated (${status.authMethod ?? 'login'})` }
-      : { ok: false, version, detail: 'not logged in (set ANTHROPIC_API_KEY or run claude auth login)' };
+      : { ok: false, version, detail: 'not logged in (run claude auth login)' };
   }
 
   protected prepare(spec: JobSpec, dir: string): PreparedFiles {
@@ -50,7 +63,9 @@ export class ClaudeCodeAdapter extends BaseAdapter {
     writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }, null, 2));
     const schemaPath = join(dir, 'schema.json');
     writeFileSync(schemaPath, JSON.stringify(spec.resultSchema));
-    return { dir, schemaPath, mcpConfigPath, extraEnv: {}, scratch: {} };
+    const extraEnv: Record<string, string> = {};
+    if (this.runner.kind === 'docker') extraEnv.HOME = copyClaudeLogin(join(dir, 'claude-home'));
+    return { dir, schemaPath, mcpConfigPath, extraEnv, scratch: {} };
   }
 
   /** Claude Code names MCP tools mcp__<server>__<tool>. */

@@ -4,7 +4,8 @@
 // MCP comes from a per-run CODEX_HOME/config.toml ([mcp_servers.<name>] url, bearer_token_env_var,
 // enabled_tools). Codex streams token counts but not cost, so the spend cap is by timeout only.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { HarnessCapabilities, JobSpec } from '@basset/plugin-api';
 import { BaseAdapter, type Attempt, type BaseAdapterOptions, type ParsedRun, type PreparedFiles, type StreamState } from './base.ts';
@@ -13,6 +14,10 @@ import { isMcpTool, wireToolName } from './tools.ts';
 
 /** Roles that may write in their workdir; everything else runs read-only. */
 const WRITE_ROLES = new Set(['fix', 'revise']);
+
+export function userCodexHome(): string {
+  return process.env.CODEX_HOME || join(homedir(), '.codex');
+}
 
 function tomlString(s: string): string { return JSON.stringify(s); }
 
@@ -28,13 +33,12 @@ export class CodexAdapter extends BaseAdapter {
   async health() {
     try {
       const version = execFileSync(this.bin, ['--version'], { encoding: 'utf8', timeout: 20_000 }).trim();
-      if (process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY) return { ok: true, version, detail: 'API key in environment' };
       let status = '';
       try {
         status = execFileSync(this.bin, ['login', 'status'], { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (e) { status = String((e as { stdout?: string }).stdout ?? ''); }
       const ok = /logged in/i.test(status) && !/not logged in/i.test(status);
-      return { ok, version, detail: ok ? status.trim().split('\n').at(-1) : 'not logged in (set OPENAI_API_KEY or run codex login)' };
+      return { ok, version, detail: ok ? status.trim().split('\n').at(-1) : 'not logged in (run codex login)' };
     } catch (e) {
       return { ok: false, detail: `codex CLI unavailable: ${(e as Error).message.split('\n')[0]}` };
     }
@@ -43,6 +47,10 @@ export class CodexAdapter extends BaseAdapter {
   protected prepare(spec: JobSpec, dir: string): PreparedFiles {
     const home = join(dir, 'codex-home');
     mkdirSync(home, { recursive: true });
+    // The CLI's own login (codex login) lives in auth.json under the user's CODEX_HOME; the per-run
+    // home gets a copy so the run is signed in while the MCP config stays per run.
+    const login = join(userCodexHome(), 'auth.json');
+    if (existsSync(login)) copyFileSync(login, join(home, 'auth.json'));
     const extraEnv: Record<string, string> = { CODEX_HOME: home };
     const lines: string[] = [];
     const mcpTools = spec.allowedTools.filter(isMcpTool).map(wireToolName);
@@ -83,10 +91,7 @@ export class CodexAdapter extends BaseAdapter {
       args = ['exec', '-', '--sandbox', sandbox, ...common];
       if (attempt.repair) stdin = `${spec.input}\n\n${attempt.repair.message}`;
     }
-    const env = { ...spec.env, ...files.extraEnv };
-    // `codex exec` reads API-key auth from CODEX_API_KEY (both names appear in the 0.172.0 binary).
-    if (env.OPENAI_API_KEY && !env.CODEX_API_KEY) env.CODEX_API_KEY = env.OPENAI_API_KEY;
-    return { cmd: this.bin, args, cwd: spec.workdir, env, stdin };
+    return { cmd: this.bin, args, cwd: spec.workdir, env: { ...spec.env, ...files.extraEnv }, stdin };
   }
 
   protected observe(_line: string, _state: StreamState): void { /* codex reports no cost */ }

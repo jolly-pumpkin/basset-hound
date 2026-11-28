@@ -53,9 +53,24 @@ Verified on 2026-11-28 by running each CLI's `--help` and real or stub invocatio
 | `codex exec resume <thread_id> -` | the single repair turn | `codex exec resume --help` |
 | `CODEX_HOME/config.toml` with `[mcp_servers.basset]` `url`, `bearer_token_env_var` and `enabled_tools` | MCP per run; the token goes in an env var, never in the file | written by `codex mcp add`; `codex mcp get --json` reads `enabled_tools` back |
 | `codex login status` | `health()` auth probe | real run |
-| `CODEX_API_KEY` (set from `OPENAI_API_KEY`) | API-key auth for `codex exec` | the variable name appears in the 0.172.0 binary; not yet confirmed by a real run |
 
-Codex reports tokens but not cost, so it has `reportsCost: false` and the spend cap is by timeout only. Real model runs of codex have not been made from this environment: it has no OpenAI key, and the network policy blocks api.openai.com.
+Codex reports tokens but not cost, so it has `reportsCost: false` and the spend cap is by timeout only. No real codex run has been made from the build environment: codex is not signed in there, and its network blocks api.openai.com.
+
+## Credentials: CLI logins, not API keys
+
+Harnesses run on their CLI's own login. No API key is passed to a harness.
+
+- **claude-code**
+  - Sign in once with `claude auth login`.
+  - Local runs use your home directory as is.
+  - Sandboxed runs get a per-run home holding a copy of `~/.claude/.credentials.json` and `~/.claude.json`.
+  - On a machine with no login file, `CLAUDE_CODE_OAUTH_TOKEN` (the token from `claude setup-token`) is passed through instead.
+- **codex**
+  - Sign in once with `codex login`.
+  - Each run gets its own `CODEX_HOME`, which holds the run's MCP config plus a copy of `auth.json` from your `CODEX_HOME` (default `~/.codex`).
+- **`health()`** reports a harness as authenticated only when `claude auth status` or `codex login status` says so. `basset doctor` and `basset harness test` show the same answer.
+
+Sandbox egress allows each CLI's API host plus the hosts its login uses: `console.anthropic.com` for Claude, and `chatgpt.com` and `auth.openai.com` for codex. Those login hosts are not yet confirmed by a sandboxed run. If a sandboxed run fails to sign in, the egress proxy's deny lines (`docker logs basset-egress-<role>-…`) name the host to add in `MODEL_API_HOSTS` (`packages/harness/src/sandbox.ts`).
 
 ## Conformance
 
@@ -68,4 +83,4 @@ basset harness test codex --runner local --cases H1,H3
 
 Cases H6, H7 and H11 (M3) run the real `crawl.ui` job against `fixtures/demo-app` (`--demo-url`, default `http://localhost:3100`). If the demo app is not reachable, they are reported as blocked.
 
-`--report [dir]` writes JSON and markdown with pass rate, cost and wall time per case. `conformance/test` checks the runner and every pass condition without credentials: a scripted agent calls the real MCP server, and a stub CLI that ignores SIGTERM exercises H5. The `conformance` workflow runs the real suite nightly, on demand, and on harness or prompt changes. It needs the `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` repo secrets.
+`--report [dir]` writes JSON and markdown with pass rate, cost and wall time per case. `conformance/test` checks the runner and every pass condition without credentials: a scripted agent calls the real MCP server, and a stub CLI that ignores SIGTERM exercises H5. The `conformance` workflow runs the real suite on demand. It needs a self-hosted runner labelled `basset-harness` on which both CLIs are signed in and Docker is available.

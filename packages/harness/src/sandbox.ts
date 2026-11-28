@@ -24,9 +24,14 @@ export const ROLE_IMAGE: Record<Role, string> = {
 };
 
 /** Model API hosts per harness. */
+/**
+ * Hosts each harness CLI talks to when it runs on its own login (no API keys). The login-refresh
+ * hosts (console.anthropic.com, auth.openai.com) and ChatGPT's backend (chatgpt.com) are not yet
+ * confirmed by a sandboxed run; docs/harness.md says how to check.
+ */
 export const MODEL_API_HOSTS: Record<string, string[]> = {
-  'claude-code': ['api.anthropic.com:443'],
-  codex: ['api.openai.com:443'],
+  'claude-code': ['api.anthropic.com:443', 'console.anthropic.com:443'],
+  codex: ['api.openai.com:443', 'chatgpt.com:443', 'auth.openai.com:443'],
 };
 
 export interface EgressPolicy {
@@ -156,9 +161,9 @@ export class DockerSandbox implements ProcessRunner {
       '--cpus', String(this.#o.cpus), '--memory', `${this.#o.memoryMb}m`,
       '--user', '10001:10001',
       '-v', `${spec.cwd}:${spec.cwd}:rw`, '-w', spec.cwd,
-      '-e', 'HOME=/tmp/home',
       '-e', `HTTPS_PROXY=${proxy}`, '-e', `HTTP_PROXY=${proxy}`, '-e', `https_proxy=${proxy}`, '-e', `http_proxy=${proxy}`,
       '-e', 'NO_PROXY=', '-e', 'no_proxy='];
+    if (!('HOME' in spec.env)) args.push('-e', 'HOME=/tmp/home');
     // Values are passed through the docker CLI's environment, never on its command line.
     for (const k of Object.keys(spec.env)) args.push('-e', k);
     args.push('--entrypoint', spec.cmd, image, ...spec.args);

@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { JobSpec } from '@basset/plugin-api';
 import { jsonSchemaFor } from '@basset/prompts';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import {
-  ClaudeCodeAdapter, CodexAdapter, extractLastJsonObject, INSTRUCTION_FILES, pidAlive, repairMessage,
+  ClaudeCodeAdapter, CodexAdapter, copyClaudeLogin, extractLastJsonObject, INSTRUCTION_FILES, LocalRunner, pidAlive, repairMessage,
+  type ProcessRunner,
 } from '../src/index.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'basset-harness-'));
@@ -163,5 +165,40 @@ describe('codex adapter (stub CLI)', () => {
     expect((c[1]!.args as string[]).slice(0, 4)).toEqual(['exec', 'resume', 'T1', '-']);
     expect(c[1]!.stdin).toMatch(/^Your last message did not match the schema: no JSON object found in the final message\. Reply with only the corrected JSON\.$/);
     expect(repairMessage('E')).toBe('Your last message did not match the schema: E. Reply with only the corrected JSON.');
+  });
+});
+
+describe('CLI logins, not API keys', () => {
+  it('codex: the per-run CODEX_HOME gets a copy of the user\'s codex login', async () => {
+    const userHome = join(root, 'user-codex');
+    mkdirSync(userHome, { recursive: true });
+    writeFileSync(join(userHome, 'auth.json'), '{"tokens":"login"}');
+    const prev = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = userHome;
+    try {
+      const s = spec({}, { STUB_MODE: 'valid' });
+      expect((await codex.run(s, never)).exit).toBe('ok');
+      expect(readFileSync(join(s.workdir, '.basset', 'codex-home', 'auth.json'), 'utf8')).toBe('{"tokens":"login"}');
+    } finally { if (prev === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prev; }
+  });
+
+  it('claude-code: sandboxed runs get a home holding a copy of the CLI login; local runs keep the real home', async () => {
+    const fakeUser = join(root, 'user-home');
+    mkdirSync(join(fakeUser, '.claude'), { recursive: true });
+    writeFileSync(join(fakeUser, '.claude', '.credentials.json'), '{"claudeAiOauth":{}}');
+    writeFileSync(join(fakeUser, '.claude.json'), '{}');
+    const home = copyClaudeLogin(join(root, 'copied-home'), fakeUser);
+    expect(readFileSync(join(home, '.claude', '.credentials.json'), 'utf8')).toBe('{"claudeAiOauth":{}}');
+    expect(existsSync(join(home, '.claude.json'))).toBe(true);
+
+    const local = new LocalRunner();
+    const dockerish: ProcessRunner = { kind: 'docker', spawn: (p, cb) => local.spawn(p, cb) };
+    const sandboxed = new ClaudeCodeAdapter({ ...opts, bin: join(stubs, 'fake-claude.mjs'), runner: dockerish });
+    const s = spec({}, { STUB_MODE: 'valid' });
+    expect((await sandboxed.run(s, never)).exit).toBe('ok');
+    expect(existsSync(join(s.workdir, '.basset', 'claude-home', '.claude'))).toBe(true);
+    const s2 = spec({}, { STUB_MODE: 'valid' });
+    await claude.run(s2, never);
+    expect(existsSync(join(s2.workdir, '.basset', 'claude-home'))).toBe(false);
   });
 });

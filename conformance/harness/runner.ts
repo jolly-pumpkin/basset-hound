@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  createContext, createLogger, McpHub, parseConfig, type Logger, recordTranscript, runOutcome, type CoreContext, type JobRow, type RunHandlers,
+  createContext, createLogger, McpHub, parseConfig, roleEnv, type Logger, recordTranscript, runOutcome, type CoreContext, type JobRow, type RunHandlers,
 } from '@basset/core';
 import { createAdapter, DockerSandbox, egressFor, LocalRunner, type HarnessRegistry, type ProcessRunner } from '@basset/harness';
 import type { HarnessAdapter, HarnessResult, JobSpec, Role } from '@basset/plugin-api';
@@ -224,10 +224,7 @@ export async function runSuite(o: SuiteOptions): Promise<SuiteReport> {
 }
 
 function roleEnvFor(harness: string): Record<string, string> {
-  const keys = harness === 'codex' ? ['OPENAI_API_KEY', 'CODEX_API_KEY'] : ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'];
-  const out: Record<string, string> = {};
-  for (const k of keys) if (process.env[k]) out[k] = process.env[k]!;
-  return out;
+  return roleEnv(harness);
 }
 
 export function reportMarkdown(r: SuiteReport): string {
