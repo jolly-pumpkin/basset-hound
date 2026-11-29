@@ -4,7 +4,7 @@ import { expected, login } from './helpers';
 test('expected.yaml lists every planted bug kind exactly once', () => {
   const kinds = expected.planted.map((p) => p.kind);
   expect(new Set(kinds).size).toBe(kinds.length);
-  expect(kinds).toHaveLength(17);
+  expect(kinds).toHaveLength(18);
 });
 
 test('every route in expected.yaml exists', async ({ page }) => {
