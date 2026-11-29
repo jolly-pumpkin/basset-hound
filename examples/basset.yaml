@@ -12,7 +12,7 @@ target:
   base_url: http://localhost:3100
   allowed_hosts: [localhost:3100]
   third_party_hosts: []
-  auth: { plugin: auth-form-login, options: { login_path: /login } }
+  auth: { plugin: auth-form-login, options: { login_path: /login } }   # remove to use auth-recipe (the scout's verified login)
   accounts:                        # test accounts only
     - { id: member, role: member, username: '${DEMO_MEMBER_USER}', password: '${DEMO_MEMBER_PASS}',
         email: member@sink.test, phone: '+15005550006', locale: en-US }
@@ -113,8 +113,14 @@ review_pr:                         # OPEN: optional AI PR reviewer, off by defau
   harness: null
   model: null
 
-scout:
-  repo_scout: false                # the optional repo scout needs the scout (design addenda 15 and 20)
+scout:                             # learns this environment during init (docs/architecture.md, "The scout")
+  enabled: true
+  refresh_after_auth_failures: 3   # per role, in 24 h: guard queues scout.refresh
+  refresh_cron: '0 5 * * 1'        # weekly refresh
+  notes_dir: ./.basset/notes
+  notes_token_cap: 1500            # {{notes.environment}} per role prompt
+  repo_scout: false                # optional: learn install, start and test commands (fix.* still win when set)
+  notify_probe: { member: welcome }   # the flow the scout may trigger per account role, for notification facts
 
 # The fixer works on a git repository the code host serves. For the demo app that is the fixer repo
 # (fixtures/fixer-repo: the demo app's source with a bun unit suite), pushed to a repository of yours.

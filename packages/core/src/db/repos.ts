@@ -31,6 +31,8 @@ export interface Repos {
       promptHash?: string | null }): string;
     finish(id: string, r: Partial<Pick<RunRow, 'outcome' | 'refusal_code' | 'input_tokens' | 'output_tokens'
       | 'cost_usd' | 'wall_ms' | 'transcript_uri' | 'result_json'>>): void;
+    /** The fact ids a run's {{notes.environment}} slot came from (migration 0004). */
+    setFactIds(id: string, factIds: string[]): void;
   };
   tickets: {
     get(id: string): TicketRow | undefined;
@@ -68,7 +70,7 @@ export interface Repos {
     byTicket(ticketId: string): PrRow[];
     insert(p: { ticketId: string; repo: string; branch: string; number: number | null; url: string | null; state: PrRow['state'];
       changedLines: number | null; baseSha: string | null; headSha: string | null }): string;
-    update(id: string, p: Partial<Pick<PrRow, 'state' | 'number' | 'url' | 'revision_rounds' | 'changed_lines' | 'head_sha' | 'merged_at'>>): void;
+    update(id: string, p: Partial<Pick<PrRow, 'state' | 'number' | 'url' | 'revision_rounds' | 'changed_lines' | 'head_sha' | 'merged_at' | 'merge_sha' | 'rechecked_at'>>): void;
     /** PRs a person still has to look at or that are still being worked on. */
     openCount(): number;
   };
@@ -178,6 +180,9 @@ export function createRepos(db: Db): Repos {
           inTok: r.input_tokens ?? null, outTok: r.output_tokens ?? null, cost: r.cost_usd ?? null,
           wall: r.wall_ms ?? null, transcript: r.transcript_uri ?? null, result: r.result_json ?? null,
         });
+      },
+      setFactIds(id, factIds) {
+        db.run('UPDATE runs SET fact_ids = :f WHERE id = :id', { id, f: factIds.length ? JSON.stringify(factIds) : null });
       },
     },
     tickets: {

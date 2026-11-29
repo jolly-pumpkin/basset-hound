@@ -21,6 +21,7 @@ import { templatePath } from '../routes.ts';
 import { ensureSmsWebhook } from '../notify-runtime.ts';
 import { SMS_SINK, SmsWebhookSink } from '../sms-webhook.ts';
 import { deploymentSlots } from '../prompts.ts';
+import { notesFor } from '../scout/notes.ts';
 import type { CoreContext, JobContext, JobHandler } from './types.ts';
 import { JobFailure } from './types.ts';
 
@@ -63,7 +64,7 @@ export function fillStep(s: FlowStep, a: TestAccount): FlowStep {
   return { ...s, value: v };
 }
 
-async function runSteps(bj: BrowserJob, steps: FlowStep[], a: TestAccount): Promise<void> {
+export async function runSteps(bj: BrowserJob, steps: FlowStep[], a: TestAccount): Promise<void> {
   let n = 0;
   for (const raw of steps) {
     const s = fillStep(raw, a);
@@ -148,6 +149,8 @@ export const crawlNotifyHandler: JobHandler = {
     let findings = 0; let messages = 0;
     for (const flow of flows) {
       if (ctx.signal.aborted) break;
+      // A role whose login the scout could not re-learn is paused (scout.refresh).
+      if (ctx.controls.accountRolePaused(accountFor(ctx, flow.account).role)) continue;
       const r = await runFlow(ctx, flow, sinks, jobStart);
       findings += r.findings; messages += r.messages;
     }
@@ -290,6 +293,7 @@ export async function runFlow(ctx: JobContext, flow: Flow, sinks: NotifySinks, j
         .map((k) => `${k.check} (evidence ${checkEvidence.get(k)}): ${k.observed}`).join('\n') || 'no deterministic check failed';
       const slots: Record<string, string> = {
         ...deploymentSlots(ctx.config, ctx.db),
+        'notes.environment': notesFor(ctx.db, ctx.config, 'crawl_notify', account.role).text,
         job_json: esc(JSON.stringify({ job_id: ctx.job.id, flow: flow.id, account_role: account.role, sink_allowlist: n.sink_allowlist })),
         flow_name: esc(flow.id), what_the_account_did: esc(what), locale: esc(account.locale ?? 'en-US'), tz: 'UTC',
         bool: String(Boolean(flow.opt_out_first)), test_name: esc(account.id), msg_id: esc(c.evidenceId),
@@ -299,7 +303,7 @@ export async function runFlow(ctx: JobContext, flow: Flow, sinks: NotifySinks, j
         'gsm7|ucs2': seg?.encoding ?? '', n: String(seg?.segments ?? ''),
         deterministic_results_with_evidence_ids: esc(checksText),
       };
-      const res = await runRole(ctx, { role: 'crawl_notify', job: ctx.job, signal: ctx.signal, input: notifyInput(slots, m.channel),
+      const res = await runRole(ctx, { role: 'crawl_notify', job: ctx.job, signal: ctx.signal, input: notifyInput(slots, m.channel), accountRole: account.role,
         handlers: {
           'sink.messages': (args) => {
             const a = accountFor(ctx, String(args.account));

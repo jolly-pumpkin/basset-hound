@@ -5,15 +5,15 @@ import { z } from 'zod';
 const obj = z.strictObject;
 
 export const JOB_KINDS = ['map.explore', 'crawl.ui', 'crawl.notify', 'probe.timing', 'classify', 'fix',
-  'verify', 'revise', 'recheck', 'sync', 'guard', 'digest', 'housekeeping'] as const;
+  'verify', 'revise', 'recheck', 'sync', 'guard', 'digest', 'housekeeping', 'scout.refresh'] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
 export const CLOCK_KINDS = ['map.explore', 'crawl.ui', 'crawl.notify', 'probe.timing', 'sync', 'guard',
-  'digest', 'housekeeping'] as const;
+  'digest', 'housekeeping', 'scout.refresh'] as const;
 
 export const CRAWL_MODES = ['functional', 'console', 'usability', 'visual'] as const;
 const LABELS = ['confirmed', 'flaky', 'unconfirmed'] as const;
-const roleKeys = ['explore', 'crawl_ui', 'crawl_notify', 'classify', 'fix', 'revise', 'review_pr'] as const;
+const roleKeys = ['scout', 'explore', 'crawl_ui', 'crawl_notify', 'classify', 'fix', 'revise', 'review_pr'] as const;
 
 const pluginRef = obj({ plugin: z.string(), options: z.record(z.string(), z.unknown()).default({}) });
 const nullablePluginRef = obj({ plugin: z.string().nullable(), options: z.record(z.string(), z.unknown()).default({}) });
@@ -27,7 +27,8 @@ const target = obj({
   base_url: z.url(),
   allowed_hosts: z.array(z.string()).min(1),
   third_party_hosts: z.array(z.string()).default([]),
-  auth: pluginRef,
+  // null = the built-in auth-recipe plugin, which replays the scout's verified login recipe.
+  auth: pluginRef.nullable().default(null),
   accounts: z.array(account).min(1),
   denylist: obj({
     selectors: z.array(z.string()).default(['[data-danger]']),
@@ -38,7 +39,8 @@ const target = obj({
 
 const discovery = obj({
   sitemap: z.string().default('auto'),               // auto | off | <url>
-  route_sources: z.array(z.string()).default([]),
+  // RouteSource plugin ids, or { plugin, options } when the plugin takes options (routes-openapi, routes-nextjs).
+  route_sources: z.array(z.union([z.string(), pluginRef])).default([]),
   seeds: z.array(z.string()).default(['/']),
   pinned_flows: z.array(obj({ id: z.string(), task: z.string(), start: z.string() })).default([]),
   explore: obj({ max_depth: z.number().int().positive().default(4), max_pages: z.number().int().positive().default(500) }).prefault({}),
@@ -105,8 +107,13 @@ const harness = obj({
   default: z.string().default('claude-code'),
   roles: z.partialRecord(z.enum(roleKeys), roleHarness).default({}),
   models: z.record(z.string(), z.record(z.string(), z.string().nullable())).default({}),
+  // The debug-only interactive adapter (tmux; basset attach): which CLI it starts.
+  interactive: obj({
+    inner: z.enum(['claude-code', 'custom']).default('claude-code'),
+    command: z.array(z.string()).nullable().default(null),   // inner: custom; {mcp_config} is replaced
+  }).prefault({}),
   timeout_s: z.partialRecord(z.enum(roleKeys), z.number().int().positive())
-    .default({ explore: 120, crawl_ui: 900, crawl_notify: 300, classify: 180, fix: 2700 }),
+    .default({ scout: 600, explore: 120, crawl_ui: 900, crawl_notify: 300, classify: 180, fix: 2700 }),
 }).prefault({});
 
 const reviewPr = obj({
@@ -117,9 +124,11 @@ const reviewPr = obj({
 
 const fix = obj({
   repo: obj({ url: z.string(), default_branch: z.string().default('main'), workdir_setup: z.string().nullable().default(null) }),
-  test_cmd: z.string(),
+  // test_cmd, single_test_cmd and repo.workdir_setup win when set; with scout.repo_scout on, a null
+  // falls back to the repo scout's verified repo_setup fact (codehost.ts fixConfig).
+  test_cmd: z.string().nullable().default(null),
   test_globs: z.array(z.string()).default(['**/*.{test,spec}.*', '**/test_*.py', '**/*_test.go']),
-  single_test_cmd: z.string(),
+  single_test_cmd: z.string().nullable().default(null),
   forbidden_paths: z.array(z.string()).default(['.github/**', 'infra/**', '**/migrations/**', '**/*.env*']),
   max_changed_lines: z.number().int().positive().default(200),
   max_open_prs: z.number().int().nonnegative().default(5),
@@ -144,7 +153,7 @@ const schedule = obj({
 
 const concurrency = z.partialRecord(z.enum(JOB_KINDS), z.number().int().nonnegative()).default({
   'crawl.ui': 2, 'crawl.notify': 1, 'probe.timing': 1, classify: 2, fix: 1,
-  verify: 1, revise: 1, recheck: 1, 'map.explore': 1,
+  verify: 1, revise: 1, recheck: 1, 'map.explore': 1, 'scout.refresh': 1,
 });
 
 const limits = obj({
@@ -153,6 +162,15 @@ const limits = obj({
     .default({ crawl_ui: 1.5, classify: 0.3, fix: 5 }),
   precision_pause_below: z.number().min(0).max(1).default(0.5),
   evidence_retention_days: z.number().int().positive().default(30),   // OPEN question 11
+}).prefault({});
+
+// OPEN (design addendum 41): what tells Basset a merge is deployed. Off while deployed_sha_url is
+// null. sync reads it (an absolute URL, or a path on target.base_url); the same path under
+// fix.preview_url_template is read for the PR's preview. json_path picks the SHA from a JSON body
+// (dotted), else the body itself is the SHA.
+const recheck = obj({
+  deployed_sha_url: z.string().nullable().default(null),
+  json_path: z.string().default('sha'),
 }).prefault({});
 
 const board = obj({
@@ -178,11 +196,17 @@ const sandbox = obj({
   registry_hosts: z.array(z.string().min(1)).default(['registry.npmjs.org:443']),
 }).prefault({});
 
-// The design's scout section. Only repo_scout exists so far: the scout itself is an outstanding M3
-// item (design addendum 15), so the optional M6 repo scout cannot be turned on (addendum 20).
+// The design's scout section ("Onboarding scout"), plus notify_probe (design addendum 34): which
+// notification flow the scout may trigger for an account role (job.notify_probe in the scout
+// prompt). A role with no entry records no notification facts.
 const scout = obj({
-  repo_scout: z.boolean().default(false)
-    .refine((v) => !v, 'scout.repo_scout needs the scout, which is not built yet (design addenda 15 and 20); set fix.repo.workdir_setup, fix.test_cmd and fix.single_test_cmd instead'),
+  enabled: z.boolean().default(true),
+  refresh_after_auth_failures: z.number().int().positive().default(3),   // per role, in 24 h
+  refresh_cron: cron.default('0 5 * * 1'),
+  notes_dir: z.string().default('./.basset/notes'),
+  notes_token_cap: z.number().int().positive().default(1500),
+  repo_scout: z.boolean().default(false),            // optional, M6
+  notify_probe: z.record(z.string(), z.string()).default({}),
 }).prefault({});
 
 export const configSchema = obj({
@@ -197,6 +221,7 @@ export const configSchema = obj({
   harness,
   scout,
   review_pr: reviewPr,
+  recheck,
   fix: fix.nullable().default(null),
   schedule,
   concurrency,
@@ -212,6 +237,12 @@ export const configSchema = obj({
   production_hosts: z.array(z.string()).default([]),
   allow_production: z.boolean().default(false),
   review_ui: obj({ port: z.number().int().positive().default(4317) }).prefault({}),
+}).superRefine((c, ctx) => {
+  if (c.fix && !c.scout.repo_scout) {
+    for (const k of ['test_cmd', 'single_test_cmd'] as const) {
+      if (!c.fix[k]) ctx.addIssue({ code: 'custom', path: ['fix', k], message: `fix.${k} is required unless scout.repo_scout is on` });
+    }
+  }
 });
 
 export type BassetConfig = z.output<typeof configSchema>;

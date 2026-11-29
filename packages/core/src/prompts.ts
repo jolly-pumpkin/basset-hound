@@ -6,6 +6,7 @@ import { isPromptRole, isPromptTemplate, render, type PromptRole, type PromptTem
 import type { BassetConfig } from './config/schema.ts';
 import type { Db } from './db/index.ts';
 import { UserError } from './errors.ts';
+import { PLACEHOLDERS } from './scout/placeholders.ts';
 
 function readContext(path: string | null): string {
   if (!path) return '';
@@ -60,7 +61,11 @@ export function assertPromptTemplate(t: string): PromptTemplate {
  */
 export function renderPrompt(config: BassetConfig, role: string, jobSlots: Record<string, string>,
   opts: { mode?: string; db?: Db; input?: string } = {}): RenderedPrompt {
-  const r = render(assertPromptTemplate(role), { ...deploymentSlots(config, opts.db), ...jobSlots },
+  // {{notes.environment}}: runRole fills the role's own verified notes (scout/notes.ts notesFor).
+  // The scout prompt lists its placeholders ({{account.password}}, ...) for the agent to type: they
+  // render as themselves, and the MCP browser tool substitutes them.
+  const placeholders = Object.fromEntries(PLACEHOLDERS.map((p) => [p, `{{${p}}}`]));
+  const r = render(assertPromptTemplate(role), { 'notes.environment': 'none', ...placeholders, ...deploymentSlots(config, opts.db), ...jobSlots },
     { mode: opts.mode, input: opts.input });
   opts.db?.repos.promptVersions.upsert({ hash: r.hash, role: r.role, templatePath: r.templatePath });
   return r;

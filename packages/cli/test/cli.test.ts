@@ -75,8 +75,8 @@ describe('basset CLI', () => {
   });
 
   it('init creates the database', async () => {
-    const r = await cli('init', '--no-explore');
-    expect(r.code).toBe(0);
+    const r = await cli('init', '--no-explore', '--no-scout', '--no-review');
+    expect(r.code, r.err).toBe(0);
     expect(r.out).toMatch(/migrations 1, 2/);
   });
 
@@ -257,5 +257,28 @@ describe('basset CLI', () => {
     const j = await cli('--json', 'metrics', '--since', '30d');
     expect(JSON.parse(j.out)).toMatchObject({ window_days: 30, coverage: { routes: expect.any(Number) } });
     expect((await cli('metrics', '--since', 'soon')).code).toBe(1);
+  });
+
+  it('attach refuses jobs that are not running, and adapters that cannot attach', async () => {
+    expect((await cli('attach', 'nope')).err).toMatch(/no job nope/);
+    const db = openDb(join(dir, 'basset.db'));
+    const now = new Date().toISOString();
+    db.run(`INSERT INTO jobs (id, kind, dedupe_key, state, not_before, created_by, created_at) VALUES ('JA', 'crawl.ui', 'a:JA', 'running', :now, 't', :now)`, { now });
+    db.run(`INSERT INTO runs (id, job_id, role, harness, started_at) VALUES ('RA', 'JA', 'crawl_ui', 'claude-code', :now)`, { now });
+    db.close();
+    expect((await cli('attach', 'JA')).err).toMatch(/cannot attach/);
+  });
+
+  it('notes show prints each prompt role\'s notes; notes import reads nothing new; init without target.auth needs the scout', async () => {
+    const shown = await cli('notes', 'show');
+    expect(shown.code, shown.err).toBe(0);
+    expect(shown.out).toMatch(/## crawl_ui \(account role member\)\nnone/);
+    expect((await cli('notes', 'import')).out).toMatch(/no prose changes/);
+    const noAuth = join(dir, 'noauth.yaml');
+    const raw = rawConfig() as Record<string, any>;
+    writeFileSync(noAuth, stringify({ ...raw, db: join(dir, 'noauth.db'), target: { ...raw.target, auth: undefined } }));
+    const r = await main(['--config', noAuth, 'init', '--no-scout', '--no-explore'], { io: { out: () => {}, err: () => {} } });
+    expect(r).toBe(1);
+    expect((await cli('scout', '--role', 'nobody')).err).toMatch(/no test account has role nobody/);
   });
 });

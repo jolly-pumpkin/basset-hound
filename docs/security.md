@@ -2,7 +2,7 @@
 
 Access is enforced by containers, network rules and credentials, never by prompts alone. Assume every agent can be prompt-injected by page content, emails or tickets. An injected agent must still be unable to reach anything outside its role.
 
-What is in place today (M6):
+What is in place today (M7):
 
 - **No secrets in config.** Secrets come from the environment through `${NAME}` references, and literal secrets are refused. The logger masks every loaded secret value and common token patterns before writing.
 - **Production guard.** Basset refuses to start against `production_hosts` unless `allow_production: true` is set.
@@ -49,6 +49,24 @@ What is in place today (M6):
   - The fixer (fix, revise) reaches only Basset's MCP server and its model API.
   - verify's checks (tests, fail_first) run with no egress at all, from fresh clones the fixer never touched.
   - CI's docker job proves the setup and verify egress.
+- **The scout never sees a secret** (design addenda 31 and 32).
+  - It types placeholders (`{{account.password}}`), the core substitutes the real value, and the recorded step keeps the placeholder.
+  - Password fields show `[hidden]` in snapshots, and the scout's snapshot DOM is redacted of every loaded secret.
+  - Facts, verification details and the notes files go through the same redaction filter as the logger, and a write that holds a secret value or a token pattern is refused.
+  - A recipe value must be a placeholder or a path on an allowed host.
+  - Only facts code has verified (login replayed in a fresh context, dismissals replayed, readiness seen, the notify_probe flow re-run), or that a person approved, reach other prompts or the browser.
+  - `auth-recipe` replays a recipe with the account's values inside the core's browser. Agent containers never see a password.
+- **The interactive adapter is debug only.** It runs a harness CLI in tmux on the Basset host, outside any role sandbox, so the docker runner refuses it. Use it only with `--runner local` to debug a job, and `basset attach` to watch it.
+- **Notifiers.** `notifier-webhook`'s fetch reaches only its URL's host (or `plugins_network`). Header values that are secrets must be `${ENV}` references.
 - **Verification is code only.** The fixer is told only that its work is checked independently, never what is checked. It sees the output of the checks that failed. The optional PR reviewer (`review_pr`) is off by default, and it can only send a PR back, never approve it.
+
+- **Spend caps.** guard, and the worker after every job, pause all work once today's spend (`runs.cost_usd`, local day in `schedule.tz`) reaches `limits.daily_spend_usd`. Only guard keeps running, so it can lift its own pause the next day. A person's pause is never lifted automatically. Per-job caps (`limits.per_job_spend_usd`) go to each harness, natively where it has a flag, and otherwise are enforced from streamed cost where reported.
+- **All four harnesses run on their CLI's own login.** Each run gets a per-run home holding a copy of the login (claude, `CODEX_HOME`, opencode's `XDG_DATA_HOME`, `GEMINI_CLI_HOME`) and its own MCP config.
+  - Role tokens are passed through environment variables, never written into config files.
+  - The runners pass only PATH, HOME and the role's own variables, so API keys in the host environment never reach a harness.
+  - opencode ignores a target repo's own config (`OPENCODE_DISABLE_PROJECT_CONFIG`). Gemini CLI accepts only Basset's MCP server (`--allowed-mcp-server-names`) and only the role's tools (`includeTools`).
+  - Each harness's model and login hosts are the only egress its role containers get (`MODEL_API_HOSTS`).
+- **recheck** reads only the deployed-SHA URL you configure (no credentials), and replays the stored repro script against staging or the PR preview. A bug still present opens a new ticket for a person; nothing is reverted.
+- **Housekeeping** purges evidence past `limits.evidence_retention_days`, and keeps 7 dated `VACUUM INTO` backups of `basset.db` beside it. Like the database, the backups hold no secrets.
 
 Report vulnerabilities as described in `SECURITY.md`.

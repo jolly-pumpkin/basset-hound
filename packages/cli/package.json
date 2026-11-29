@@ -19,6 +19,9 @@
     "basset": "./src/bin.ts"
   },
   "devDependencies": {
-    "yaml": "2.9.1"
+    "yaml": "2.9.1",
+    "@basset/harness": "workspace:*",
+    "@basset/plugins-oss": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2"
   }
 }

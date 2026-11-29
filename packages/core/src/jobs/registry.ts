@@ -10,14 +10,18 @@ import { syncHandler } from './sync.ts';
 import { fixHandler } from './fix.ts';
 import { reviseHandler } from './revise.ts';
 import { verifyHandler } from './verify.ts';
+import { scoutRefreshHandler } from './scout-refresh.ts';
+import { digestHandler } from './digest.ts';
+import { housekeepingHandler } from './housekeeping.ts';
+import { recheckHandler } from './recheck.ts';
 import type { JobHandler } from './types.ts';
 
 const MILESTONE: Record<string, string> = {
   'map.explore': 'M3', 'crawl.ui': 'M3', 'probe.timing': 'M3', classify: 'M4', sync: 'M4',
-  'crawl.notify': 'M5', fix: 'M6', verify: 'M6', revise: 'M6', recheck: 'M7', digest: 'M7', housekeeping: 'M7',
+  'crawl.notify': 'M5', fix: 'M6', verify: 'M6', revise: 'M6', recheck: 'M7', digest: 'M7', housekeeping: 'M7', 'scout.refresh': 'M3',
 };
 
-function notImplemented(kind: string): JobHandler {
+export function notImplemented(kind: string): JobHandler {
   return {
     kind,
     implemented: false,
@@ -49,6 +53,10 @@ export function defaultRegistry(): JobRegistry {
   r.register(fixHandler);
   r.register(verifyHandler);
   r.register(reviseHandler);
+  r.register(scoutRefreshHandler);
+  r.register(digestHandler);
+  r.register(housekeepingHandler);
+  r.register(recheckHandler);
   r.register(echoHandler);
   return r;
 }

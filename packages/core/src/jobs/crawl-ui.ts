@@ -5,7 +5,7 @@
 import type { CrawlUiResult } from '@basset/prompts';
 import { runRole } from '../agent.ts';
 import { iso } from '../clock.ts';
-import { openBrowserJob, storeRawFinding } from '../browser.ts';
+import { accountFor, openBrowserJob, storeRawFinding } from '../browser.ts';
 import type { RouteRow } from '../db/rows.ts';
 import { fingerprint } from '../fingerprint.ts';
 import { routeMatches } from '@basset/browser';
@@ -74,6 +74,8 @@ export const crawlUiHandler: JobHandler = {
     const mode = p.mode ?? pickMode(ctx, rand);
     if (!mode) return { outcome: 'nothing_found', summary: 'every crawler mode is paused' };
     if (ctx.controls.pauseState().modes.includes(mode)) return { outcome: 'nothing_found', summary: `mode ${mode} is paused` };
+    const role = accountFor(ctx, p.account ?? null).role;
+    if (ctx.controls.accountRolePaused(role)) return { outcome: 'nothing_found', summary: `crawlers for account role ${role} are paused (login lost; see scout.refresh)` };
 
     const tasks = JSON.parse(route.tasks) as string[];
     const pinned = ctx.config.discovery.pinned_flows.find((f) => f.start === route.path_template);

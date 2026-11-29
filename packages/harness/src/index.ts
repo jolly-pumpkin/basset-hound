@@ -5,6 +5,9 @@ import type { BaseAdapterOptions } from './base.ts';
 import { ClaudeCodeAdapter } from './claude-code.ts';
 import { CodexAdapter } from './codex.ts';
 import { doneEnvelope, FakeHarness } from './fake.ts';
+import { InteractiveAdapter } from './interactive.ts';
+import { OpencodeAdapter } from './opencode.ts';
+import { GeminiAdapter } from './gemini.ts';
 
 export { doneEnvelope, FakeHarness, type FakeScript, type FakeStep } from './fake.ts';
 
@@ -42,6 +45,9 @@ export function inputScriptedFake(): FakeHarness {
 export * from './base.ts';
 export * from './claude-code.ts';
 export * from './codex.ts';
+export * from './interactive.ts';
+export * from './opencode.ts';
+export * from './gemini.ts';
 export * from './json.ts';
 export * from './process.ts';
 export * from './sandbox.ts';
@@ -51,12 +57,18 @@ export * from './tools.ts';
 export function createAdapter(name: string, opts: BaseAdapterOptions = {}): HarnessAdapter {
   if (name === 'claude-code') return new ClaudeCodeAdapter(opts);
   if (name === 'codex') return new CodexAdapter(opts);
-  throw new Error(`No harness adapter '${name}' (built: claude-code, codex)`);
+  if (name === 'opencode') return new OpencodeAdapter(opts);
+  if (name === 'gemini') return new GeminiAdapter(opts);
+  if (name === 'interactive') return new InteractiveAdapter({ schemas: opts.schemas, transcriptDir: opts.transcriptDir, runner: opts.runner });
+  throw new Error(`No harness adapter '${name}' (built: claude-code, codex, opencode, gemini, interactive)`);
 }
 
 export function defaultHarnesses(opts: BaseAdapterOptions = {}): HarnessRegistry {
   return new HarnessRegistry()
     .register(inputScriptedFake())
     .register(new ClaudeCodeAdapter(opts))
-    .register(new CodexAdapter(opts));
+    .register(new CodexAdapter(opts))
+    .register(new OpencodeAdapter(opts))
+    .register(new GeminiAdapter(opts))
+    .register(new InteractiveAdapter({ schemas: opts.schemas, transcriptDir: opts.transcriptDir, runner: opts.runner }));
 }

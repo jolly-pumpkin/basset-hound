@@ -72,8 +72,8 @@ export async function discover(ctx: CoreContext, o: DiscoveryOptions): Promise<D
   for (const p of sm.paths) upsert(p, 'sitemap');
   if (d.route_sources.length) {
     const plugins = await pluginsFor(ctx);
-    for (const id of d.route_sources) {
-      const src = await plugins.create('routeSource', id, {});
+    for (const ref of d.route_sources) {
+      const src = await plugins.create('routeSource', typeof ref === 'string' ? ref : ref.plugin, typeof ref === 'string' ? {} : ref.options);
       for (const x of await src.listRoutes()) upsert(x.path, 'manifest', { roles: x.roles });
     }
   }

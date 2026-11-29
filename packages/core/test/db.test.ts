@@ -7,10 +7,10 @@ describe('db and migrations', () => {
   const cleanups: (() => void)[] = [];
   afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
 
-  it('applies 0001 to 0003 in order, once, with WAL and foreign keys on', () => {
+  it('applies every migration in order, once, with WAL and foreign keys on', () => {
     const { dir, cleanup } = tmpDir(); cleanups.push(cleanup);
     const db = openDb(join(dir, 'basset.db'), { migrate: false });
-    expect(db.migrate()).toEqual([1, 2, 3]);
+    expect(db.migrate()).toEqual(listMigrations().map((m) => m.version));
     expect(db.migrate()).toEqual([]);
     expect(db.appliedVersions()).toEqual(listMigrations().map((m) => m.version));
     expect(db.get<{ journal_mode: string }>('PRAGMA journal_mode')?.journal_mode).toBe('wal');

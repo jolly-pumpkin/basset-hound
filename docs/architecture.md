@@ -1,4 +1,4 @@
-# Architecture (as built through M6)
+# Architecture (as built through M7)
 
 **Rule:** deterministic code decides; models only propose. Only `@basset/harness` may call a model or a coding agent.
 
@@ -14,6 +14,8 @@
 
 - `0001_init.sql`: the design's schema verbatim, plus append-only triggers on `audit_log`.
 - `0002_views.sql`: the metric views.
+- `0003_metrics_fix.sql`: fixes two views (see M4 below).
+- `0004_scout.sql`: the design's `facts` table, which 0001 had left out, plus `runs.fact_ids` (design addendum 35).
 
 IDs are ULIDs, and timestamps are ISO-8601 UTC.
 
@@ -59,7 +61,22 @@ See [harness.md](harness.md). In outline:
 - gives each plugin a host-restricted `fetch`, a `kv` namespaced in `settings`, and `baseDir`;
 - times out every method call after 30 s.
 
-`@basset/plugins-oss` provides `evidence-local` and `auth-form-login`.
+`@basset/plugins-oss` provides every OSS plugin the design names:
+- `evidence-local`;
+- `auth-form-login`, and `auth-recipe` (the default when `target.auth` is not set);
+- `tracker-github` and `codehost-github`;
+- `sink-mailpit`;
+- `notifier-console` (the default) and `notifier-webhook`;
+- `routes-openapi` and `routes-nextjs`.
+
+The Notifier and RouteSource contract suites (`describeNotifierContract`, `describeRouteSourceContract`) join the others in `@basset/plugin-api/testing`, and the OSS plugins pass them.
+- `notifier-webhook` POSTs `{deployment, level, text, link}` as JSON. A non-2xx answer rejects, and the core logs it without failing the job.
+- `routes-openapi` reads OpenAPI 3 (JSON or YAML, a file or a URL). `{id}` becomes `:id`, and only paths with one of `methods` (default GET) are listed.
+- `routes-nextjs` reads a build's App Router manifest (`.next/server/app-paths-manifest.json`, or the older locations) and `routes-manifest.json`. Checked against Next.js 16.4.
+  - It drops route groups, parallel slots, route handlers, API routes and Next's internal pages.
+  - `[x]`, `[...x]` and `[[...x]]` become `:x`.
+  - It is tested against a fixture manifest, and against the demo app's real build in the browser job.
+- `discovery.route_sources` entries may be `{plugin, options}`; a bare id still works.
 
 ## Browser, discovery and UI crawling (M3)
 
@@ -105,6 +122,71 @@ Agents never drive Playwright. The core owns the browser (`core/browser.ts`). Ea
 `probe.timing` runs the four probes on each pinned flow, with no model.
 
 **Fingerprints** (`core/fingerprint.ts`): `sha256(surface | route_template | kind | normalized_signature)`, normalized as the design says. `fixtures/demo-app/expected.yaml` holds each planted bug's fingerprint (`bun scripts/fingerprints.ts --write`), and the demo tests check that the detectors still produce them.
+
+## The scout (design M3, built in M7)
+
+The scout learns how to work with a deployment and writes it down, so later agents start from tested notes (technical design, "Onboarding scout"). Code verifies everything it claims before anything uses it. It lives in `core/scout/`.
+
+**Stage 1: capability probe** (`probe.ts`, code). Every check becomes an active `capability` fact, and any failure stops `basset init` with a fix-it line.
+- **Harness:** for each harness a role uses: `health()`, the version, the schema flag, and a tiny `scout.tools` run that lists the tools the harness can see, compared with the scout's `allowedTools`.
+- **MCP:** the server answers a scout role token. The scout's tools respond, and every other tool is `forbidden`.
+- **Browser:** Chromium loads `base_url`, and `third_party_hosts` resolve.
+- **Sinks:** a test message to each sink address must arrive within 10 s. Email goes through Mailpit's send API (`POST /api/v1/send`, confirmed against v1.33.1) and SMS through the built-in webhook. Other sink plugins are recorded as reachable, delivery untested.
+- **Sandbox** (docker runner only): a role container cannot reach a non-allowed host.
+- **Repo** (with `fix`): the clone works and the default branch exists.
+
+**Stage 2: one `scout` run per account role** (`run.ts`), with the crawlers' MCP browser tools plus `sink.messages`.
+- The prompt is `prompts/scout.md`, verbatim. Its `<job>` names the role's `scout.notify_probe` flow (addendum 34).
+- The browser starts logged out, and no known interruption or readiness signal is applied.
+- **Placeholders** (addendum 32): `browser.type` accepts a placeholder on its own (`{{account.password}}`) or text with none. The core fills in the real value, the recorded step keeps the placeholder, password fields show `[hidden]` in snapshots, and the scout's snapshot DOM is redacted of every loaded secret.
+- **Validation:** a recipe step's value must be a placeholder or a path on an allowed host, a notification's `to` must be `{{account.email}}` or `{{account.phone}}`, and every fact must cite evidence its own run produced. Anything else is rejected and audited as `fact.rejected_by_code`.
+- **Verification:**
+  - Login: the recipe is replayed in a fresh, logged-out context. The logged-in selector must be absent before signing in and visible after. The path where it was seen is recorded.
+  - Interruptions: each dismissal is replayed, and the persistence claim is checked after a reload.
+  - Readiness: each selector must appear, or disappear, within 15 s.
+  - Notifications: the role's `notify_probe` flow runs again, and the claimed address must receive a message within `max(2 × delay_s, 10 s)`.
+  - Quirks: code cannot check them, so they wait for a person.
+- **Activation** (addendum 31): a fact that verifies goes active, superseding the active fact with the same kind, role and key. One that does not stays `proposed` until someone approves it in `basset map review` or `basset notes review`. On a refresh, an active fact is replaced only by one that verifies.
+
+**Facts and notes** (`facts.ts`, `notes.ts`).
+- `facts` follows the design's table. Every value and note goes through the logger's redaction filter (every loaded secret and common token patterns), and a write that matches is refused.
+- `.basset/notes/{tools,login,interruptions,notifications,quirks}.md` hold active and proposed facts with front matter (`generated_at`, `reviewed_by`, `reviewed_at`) and a prose section. `basset notes import` reads the prose back, again redaction-checked.
+- `{{notes.environment}}` (addendum 33) is filled by `runRole` for every role, from active facts only:
+  - crawlers get login, interruptions, readiness and quirks;
+  - `crawl_notify` also gets notifications;
+  - `classify` and `review_pr` get quirks;
+  - `fix` and `revise` get quirks, plus `repo_setup` when the repo scout is on.
+- The notes are capped at `scout.notes_token_cap` tokens (4 characters a token, whole facts only), and the fact ids are written to `runs.fact_ids`.
+
+**How code uses the facts.**
+- **`auth-recipe`** (plugins-oss; the default TargetAuth when `target.auth` is not set).
+  - The core writes each role's active login recipe and logged-in check into the plugin's key-value store, placeholders only. The plugin fills `{{account.*}}` at replay time.
+  - `isLoggedIn` checks the current page, then the page where the check was verified, in a fresh tab.
+  - A replay that fails is audited as `auth.recipe_failed`.
+- **`BrowserSession`** dismisses known interruptions (through the Guard, not recorded as steps) and waits on the route's readiness signal after each navigation.
+
+**Refresh** (`jobs/scout-refresh.ts`, `scout/triggers.ts`).
+- `scout.refresh:<role>` runs weekly on `scout.refresh_cron`, one job per account role.
+- guard also enqueues it when any of these happens:
+  - at least `scout.refresh_after_auth_failures` runs working as the role ended `AUTH_WALL` or `SESSION_LOST` within 24 h;
+  - an `auth.recipe_failed` row appears;
+  - doctor sees a harness version change (`settings` `scout.refresh_wanted`).
+- Only events after the role's last refresh count.
+- The job runs the probe and the scout. If the login cannot be re-learned (and `target.auth` is not set), it pauses that role's crawlers (`PauseState.account_roles`, which crawl.ui and crawl.notify skip) and posts a notifier `ask`.
+
+**Repo scout** (`repo.ts`, `scout.repo_scout`, addendum 37).
+- It runs in a fresh checkout, with the `scout.repo` sub-template in the fix image and read-only built-in tools.
+- Code verifies each proposed command:
+  - install, in the setup sandbox (registry egress only);
+  - `test_cmd` and `single_test_cmd` (on the sample test file it names), with no egress;
+  - start, which must answer 2xx on a localhost `ready_url` within 120 s.
+- Verified commands become `repo_setup` facts (role null). `fix.repo.workdir_setup`, `fix.test_cmd` and `fix.single_test_cmd` win when set, and `fixConfig` falls back to the facts when they are null.
+
+**CLI.**
+- `basset init` runs: validate, migrate, plugin health (auth, evidence, notifier), probe, scout per account role (and the repo scout), discovery, then the combined review (on a TTY; `--no-review` skips it). `--no-scout` needs `target.auth`.
+- `basset scout [--role r] [--probe-only] [--repo]` re-runs the probe and the scout.
+- `basset notes show|review|import` work with the notes and facts.
+- `basset map review` ends with the facts.
 
 ## Classify, board, triage, metrics (M4)
 
@@ -217,6 +299,47 @@ Every result is a `verifications` row, and the fixed table (`verify/table.ts`) i
 
 `verify.diff.test.ts` covers every diff rule. The docker job checks the setup and verify egress.
 
+## Operations (M7)
+
+- **guard** (`jobs/guard.ts`) adds three things:
+  - **Spend cap.** Today's spend is `runs.cost_usd` since local midnight in `schedule.tz`. When it reaches `limits.daily_spend_usd`, all work pauses (`PauseState.spend_day`), it is audited as `guard.spend_pause`, and a notifier `alert` goes out.
+    - The worker runs the same check after every job, so work stops between guard ticks.
+    - Only guard stays claimable under its own spend pause. It lifts the pause on a later local day (addendum 42). A person's pause-all is theirs, and guard never lifts it.
+  - **Stuck tickets** (addendum 43): a ticket in `fixing` or `verifying` with no fix, verify or revise job queued or running. Each is alerted once per state.
+  - **scout.refresh triggers**, as described under "The scout" above.
+- **digest** (`jobs/digest.ts`, `schedule.digest`) posts a daily summary through the notifier:
+  - new tickets;
+  - what waits for people (triage, needs_human, ready PRs);
+  - merges and regressions;
+  - spend;
+  - pauses;
+  - scout fact changes.
+
+  The weekly flaky digest (flaky-labelled findings from 7 days, grouped by fingerprint) is added when none was posted in the last 7 days (addendum 44).
+- **housekeeping** (`jobs/housekeeping.ts`, `schedule.housekeeping`):
+  - It calls `EvidenceStore.purgeOlderThan(now − evidence_retention_days)` and deletes the matching `evidence` rows.
+  - It runs `VACUUM INTO backups/basset-YYYY-MM-DD.db` beside `basset.db`, replacing today's, and keeps the 7 newest.
+- **recheck** (`jobs/recheck.ts`; addenda 5 and 41):
+  - **Detection.** sync records each merge's SHA (`PrStatus.mergeSha`, migration 0005). For merged PRs not yet rechecked, it reads `recheck.deployed_sha_url`, which is OPEN and off while null. That is an absolute URL or a path on `target.base_url`; the same path under `fix.preview_url_template` covers the PR's preview. `json_path` picks the SHA from a JSON body.
+  - **Enqueue.** When the deployed SHA is the merge commit, or descends from it (`git merge-base --is-ancestor` in a cached clone), sync enqueues `recheck:<pr>`.
+  - **The job** replays the ticket's repro there (`runTicketRepro` through `withBaseUrl`).
+    - Still present: it copies the finding onto the recheck run, with the repro output as evidence, and creates a new ticket (`tickets.regression_of`), moving it `new → needs_human`. Recheck jobs may create tickets (`TICKET_CREATORS`). The old ticket stays `merged`.
+    - Gone or unavailable: audited.
+    - Either way, `prs.rechecked_at` is set, so each merged PR is rechecked once.
+  - The demo app serves `/api/version` (`DEMO_GIT_SHA`).
+- **Config reference.** `docs/config-reference.md` is generated from the Zod schema (`bun scripts/config-reference.ts --write`), and `scripts/config-reference.test.ts` fails CI when it is stale (addendum 45).
+- **Nightly end-to-end run** (`.github/workflows/nightly.yml`, `packages/cli/test/e2e.nightly.test.ts`, addendum 46).
+  - **What it runs.** It drives the real CLI in-process against the demo app and Mailpit, with the fixer repo and the GitHub fake behind the real `codehost-github`:
+    1. `basset init`: probe, scout (login and notification facts verified), discovery through `auth-recipe`.
+    2. A compressed day: `run crawl.ui`, `run probe.timing`, `run crawl.notify`, then `tick` to classify.
+    3. Triage with `basset ticket … approve`.
+    4. `tick`: fix, verify fails `no_weakened_tests`, one revise round, verify passes, `in_review`.
+    5. A merge through the fake, `run sync` twice (merge, then deployment detected), and `tick`: recheck opens a linked `needs_human` ticket, because the demo's own source is unchanged.
+    6. It asserts the board and `metrics --json`.
+  - **Stand-ins.** The model roles are stand-ins that drive the real MCP tools.
+  - **Schedule.** Daily at 04:17 UTC, and on demand.
+  - **Locally:** `BASSET_DEMO_URL=… BASSET_MAILPIT_URL=… bun run test:e2e`.
+
 ## Notification hunting (M5)
 
 **Sinks.** `sink-mailpit` (`plugins-oss`) reads Mailpit's REST API. Its endpoints are confirmed against Mailpit v1.33.1, the version CI pins by digest: info, search by recipient, the message, raw source, and delete by search.
@@ -283,7 +406,7 @@ These are decisions on gaps or contradictions between the design docs. The proje
 14. **Notification flows** gain optional fields:
     - Per flow: `account`, `start` (also the findings' route), `steps` (navigate, click, type, select, press, check, uncheck; replayed through the Guard), `params` (for an EventTrigger), `opt_out_first`, and `expect[].marketing`.
     - At the notifications level: `template_header` (how a message names its template), `settle_s`, and `opt_out: {steps, undo_steps}` (how to unsubscribe an account and undo it).
-15. **Scout.** The design's M3 scout (capability probe, scout agent, facts, `{{notes.environment}}`) is not built yet; it is an outstanding M3 item. The design's M5 line "scout records and verifies notification facts" depends on it and is skipped for now.
+15. **Scout.** ~~Not built yet.~~ Built in M7 (see "The scout" above), including the M5 line "scout records and verifies notification facts".
 16. **Demo app** gains a planted `missing_within_window` bug: "Send me a data export" on `/settings/account` says it sent the email but sends nothing. `team_invite` is its negative case. A failed SMS webhook post no longer fails the demo's request; the message stays in the demo's outbox.
 17. **Sink config.** `notifications.sink_options` holds options per sink plugin; `sink-mailpit` takes `{url}`, default `http://localhost:8025`. `notifications.sms_webhook` is `{host, port}`, default 127.0.0.1:4318. The SMS listener runs in the daemon and in any process that runs `crawl.notify`.
 18. **Guard precision** counts only tickets whose primary finding came from a `crawl_ui` run, grouped by mode. Hard signals are always on whatever the mode, and probe "modes" are flow ids.
@@ -295,7 +418,7 @@ These are decisions on gaps or contradictions between the design docs. The proje
     - Replays reuse the configured account in a fresh context; Basset does not provision "fresh accounts".
     - `tracker-local` is the core's own board, not a plugin; the Tracker contract runs on `tracker-github`.
     - The GitHub fixture is hand-built from GitHub's documented REST response shapes, because live recording needs a token.
-20. **Repo scout.** The optional M6 repo scout extends the M3 scout, which is not built (addendum 15), and no prompt for it exists. `scout.repo_scout` exists as config only; turning it on is refused. `fix.repo.workdir_setup`, `fix.test_cmd` and `fix.single_test_cmd` are what the fixer and verifier use. The M6 acceptance line "optional repo scout learns and verifies install, start and single-test commands" waits for the scout.
+20. **Repo scout.** ~~Refused until the scout exists.~~ Built in M7 with a new reviewed prompt (addenda 33 and 37). The refusal of `scout.repo_scout: true` is lifted.
 21. **The repository the fixer works on, in CI and conformance.** A throwaway git repository built from `fixtures/demo-app` at test time:
     - It leaves out the Playwright bug tests, `expected.yaml`, `playwright.config.ts`, the product context, and every comment that names a planted bug or decoy.
     - It adds `fixtures/fixer-repo/overlay`, a bun unit suite that passes while the bugs are present.
@@ -318,3 +441,53 @@ These are decisions on gaps or contradictions between the design docs. The proje
 28. **Setup phase.** `fix.repo.workdir_setup` runs before the agent (fix, revise) and before the checks (verify, on both clones), in the role's image, on an egress policy that allows only `sandbox.registry_hosts` (default `registry.npmjs.org:443`). The agent and the checks then run without registry access.
 29. **Harness files stay out of commits.** The adapters write `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `.basset/` (which can hold a login copy) into the workdir. In a fix or revise checkout they are added to `.git/info/exclude`, and the core refuses to push any commit that touches them. A repo's own AGENTS.md or CLAUDE.md is read into `<repo_rules>` first.
 30. **no_weakened_tests looks at test files.** The removed-assertion and added-skip rules apply to lines in files matching `fix.test_globs`; deleted and renamed test files are checked as the design says. A production comment that says "should" is not a weakened test. (An implementation call made in M6, not yet confirmed by the owner.)
+31. **Scout facts go live when code verifies them.** The owner's choice between the design's two readings ("Only verified facts become active" and "approving activates proposed facts"):
+    - A fact that verifies goes active at once.
+    - An unverified fact stays proposed until a person approves it in `basset map review` or `basset notes review`.
+    - A reviewer can reject or edit any fact, active or proposed.
+    - A refreshed fact replaces an active one only if it verifies.
+32. **Placeholders.**
+    - `browser.type` takes a placeholder on its own, or text with none. Mixing the two is refused.
+    - The placeholder is substituted in the core, and the recorded step keeps the placeholder.
+    - `{{totp}}` is refused, because `basset.yaml` holds no TOTP seed. A login that needs one ends `AUTH_WALL`.
+    - `auth-recipe` fills only `{{account.*}}`. A recipe that needs a message sink is refused there; configure `target.auth` for it.
+    - The logged-in check records the path where code saw it.
+33. **Prompt changes** (a reviewed change that bumps every prompt version):
+    - `{{notes.environment}}` is added inside `<product_context>` of `explore`, `crawl_ui`, `crawl_notify`, `classify`, `classify.confirm`, `fix`, `revise` and `review_pr`. Where a template had no such block, one is added as block 8, after `<output>`. In `crawl_ui` and `classify` the block sits inside `<inputs>`, so the notes travel in the input there.
+    - The repo scout's prompt `scout.repo.md` and the capability probe's tool listing `scout.tools.md` are new [inferred] sub-templates of the scout role, with flat schemas.
+    - `scout.md` is verbatim. Its placeholders render as themselves.
+34. **`scout.notify_probe`** (`{ <account role>: <flow id> }`, default `{}`) is the doc's `job.notify_probe`: the harmless flow the scout may trigger, and code re-runs, for notification facts. A role without one records no notification facts.
+35. **`facts` migration.** The design's `facts` table was missing from this repo's `0001_init.sql`. `0004_scout.sql` creates it verbatim and adds `runs.fact_ids`.
+36. **Capability probe.**
+    - The harness tool list comes from a tiny `scout.tools` run.
+    - Sink delivery is tested where Basset has a send path (Mailpit's send API, and the built-in SMS webhook). Other sinks record "delivery untested".
+    - The Docker egress check runs only with the docker runner.
+37. **Repo scout.**
+    - It runs in a fresh checkout in the fix image, with read-only built-ins (`Read`, `Glob`, `Grep`, `LS`). Its sources must be files in the repo.
+    - It also learns `test_cmd`, because `suite` needs it.
+    - Verification: install runs in the setup sandbox; test and single-test commands (on the sample file it names) run with no egress; start must answer 2xx on a localhost `ready_url` within 120 s.
+    - Config values win.
+38. **Route sources.** `discovery.route_sources` accepts `{plugin, options}`. `routes-nextjs` reads Next.js 16's manifest locations, drops route handlers, and turns optional catch-alls into `:x`.
+39. **Interactive adapter** (debug only, `harness.interactive`).
+    - It starts `claude` (or a custom command) in a detached tmux session named `basset-<job id>`, writes the task to `.basset/prompt.md`, and types one line naming it and the sentinel file. One repair happens in the same session.
+    - It runs on the Basset host only, and the docker runner refuses it.
+    - `basset attach <job>` opens the session while the job runs.
+40. **Notifier failures never fail a job.** The core's `notify()` logs and audits `notifier.failed`.
+41. **recheck trigger (OPEN).** `recheck: {deployed_sha_url, json_path}` is what tells Basset a merge is deployed. It is off while the URL is null.
+    - sync reads it for merged PRs, and reads the same path under `fix.preview_url_template` for the PR's preview.
+    - A deployed SHA that is the merge commit, or descends from it, enqueues `recheck:<pr>`.
+    - A bug still present opens a new ticket linked by `tickets.regression_of` (migration 0005), which goes to `needs_human`. `merged` stays terminal (addendum 5), and recheck joins classify as a ticket creator (addendum 11).
+42. **Spend pause.**
+    - guard and the worker pause all work at `limits.daily_spend_usd`, with the day recorded in `PauseState.spend_day`.
+    - guard stays claimable and lifts only its own pause, on a later local day in `schedule.tz`.
+    - A person's `basset pause` replaces it and is never lifted automatically, and `basset resume` clears it.
+    - A cap of 0 turns the check off.
+43. **Stuck tickets.** The design says "alert on stuck tickets" without a threshold. A ticket counts as stuck when it is in `fixing` or `verifying` with no fix, verify or revise job queued or running. It is alerted once per state.
+44. **Weekly flaky digest.** The design names no weekday. It is added to the first daily digest after 7 days without one.
+45. **Config reference.** The file is `docs/config-reference.md`, generated from the schema, and CI fails when it is stale (owner's choice).
+46. **Nightly run.** It runs on a GitHub-hosted runner with model stand-ins, at 04:17 UTC plus manual dispatch (owner's choice). Real-model runs stay on the manual conformance workflow. "Green 5 nights in a row" is measured after merge.
+47. **Owner confirmations.**
+    - Addendum 30 is confirmed by the owner.
+    - Addendum 23's last bullet (verify has no egress) is still open with the owner.
+    - So is keeping `review_pr` (open question 2), which waits for M6 data.
+

@@ -6,7 +6,7 @@ FROM ${BASE}
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
-RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.332 @openai/codex@0.172.0 \
+RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.332 @openai/codex@0.172.0 opencode-ai@1.19.6 @google/gemini-cli@0.71.1 \
   && npm cache clean --force
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin basset && mkdir -p /work && chown basset /work
 USER basset

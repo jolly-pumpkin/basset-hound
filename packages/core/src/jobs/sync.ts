@@ -7,6 +7,7 @@
 // Code host (M6): for each open fixer PR, getStatus. A merge moves the ticket in_review -> merged
 // (and calls release_hook.onMerged); a new change request on an in_review PR starts a revise round
 // while fix.revision_rounds allows, otherwise needs_human (design addendum 26).
+import { enqueueRechecks } from './recheck.ts';
 import type { ExternalChange, ReleaseHook, TicketState, TicketView, Tracker } from '@basset/plugin-api';
 import { TICKET_STATES } from '@basset/plugin-api';
 import { pluginsFor } from '../browser.ts';
@@ -57,7 +58,7 @@ export async function runCodeHostSync(ctx: CoreContext, actor: string): Promise<
     r.checked++;
     const t = ctx.db.repos.tickets.get(pr.ticket_id)!;
     if (s.state === 'merged') {
-      ctx.db.repos.prs.update(pr.id, { state: 'merged', merged_at: s.mergedAt ?? iso(ctx.clock.now()) });
+      ctx.db.repos.prs.update(pr.id, { state: 'merged', merged_at: s.mergedAt ?? iso(ctx.clock.now()), merge_sha: s.mergeSha ?? null });
       if (t.state === 'in_review') ctx.board.transition(t.id, 'merged', actor, `PR #${pr.number} merged`);
       else ctx.db.repos.audit.insert({ actor, action: 'sync.merged_outside_review', subject: t.id, detail: { pr: pr.id, ticket_state: t.state } });
       r.merged++;
@@ -172,12 +173,15 @@ export const syncHandler: JobHandler = {
   async handle(_job, ctx) {
     const c = await runCodeHostSync(ctx, ctx.actor);
     const r = await runSync(ctx);
+    // recheck: merged PRs whose merge SHA is now deployed (design addendum 41).
+    const rechecks = await enqueueRechecks(ctx, ctx.actor);
     const parts = [
       r ? `pushed ${r.pushed}, applied ${r.applied} human move(s), refused ${r.refused}, ${r.comments} comment(s)`
         : 'board.tracker is tracker-local: the board is the tracker, nothing to mirror',
       ...(c ? [`code host: ${c.checked} PR(s) checked, ${c.merged} merged, ${c.revisions} revise round(s), ${c.needsHuman} to needs_human, ${c.closed} closed`] : []),
+      ...(rechecks.length ? [`recheck queued for ${rechecks.length} deployed merge(s)`] : []),
     ];
-    const did = (r ? r.pushed + r.applied + r.comments : 0) + (c ? c.merged + c.revisions + c.needsHuman + c.closed : 0);
+    const did = (r ? r.pushed + r.applied + r.comments : 0) + (c ? c.merged + c.revisions + c.needsHuman + c.closed : 0) + rechecks.length;
     return { outcome: did ? 'done' : 'nothing_found', summary: parts.join('; ') };
   },
 };

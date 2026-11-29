@@ -20,12 +20,13 @@ describe('config', () => {
     expect(c.target.accounts[0]!.password).toBe(testEnv.T_PASS);
   });
 
-  it('M6: review_pr off, repo scout off and refused when turned on, setup egress limited to the registry', () => {
+  it('M6: review_pr off, repo scout off by default, setup egress limited to the registry', () => {
     const c = testConfig();
     expect(c.review_pr.enabled).toBe(false);
     expect(c.scout.repo_scout).toBe(false);
     expect(c.sandbox.registry_hosts).toEqual(['registry.npmjs.org:443']);
-    expect(() => parseConfig({ ...minimalRaw(), scout: { repo_scout: true } }, testEnv)).toThrow(/needs the scout/);
+    // The scout is built (design addenda 15 and 20 resolved): turning the repo scout on is allowed.
+    expect(parseConfig({ ...minimalRaw(), scout: { repo_scout: true } }, testEnv).config.scout.repo_scout).toBe(true);
   });
 
   it('rejects unknown keys at any depth', () => {
@@ -78,5 +79,18 @@ describe('config', () => {
     expect(() => assertSafeTarget(testConfig({ production_hosts: ['localhost'] }))).toThrow(/production_hosts/);
     expect(() => assertSafeTarget(testConfig({ production_hosts: ['localhost'], allow_production: true }))).not.toThrow();
     expect(() => assertSafeTarget(testConfig())).not.toThrow();
+  });
+
+  it('examples/basset.yaml is valid with the fixture env (and the GitHub App placeholders)', () => {
+    const { readFileSync } = require('node:fs') as typeof import('node:fs');
+    const { parse } = require('yaml') as typeof import('yaml');
+    const root = join(import.meta.dirname, '..', '..', '..');
+    const env: Record<string, string> = { GITHUB_APP_ID: '1', GITHUB_APP_PRIVATE_KEY: 'k', GITHUB_APP_INSTALLATION_ID: '2' };
+    for (const line of readFileSync(join(root, 'examples', '.env.example'), 'utf8').split('\n')) {
+      const m = /^([A-Z_]+)=(.*)$/.exec(line); if (m) env[m[1]!] = m[2]!;
+    }
+    const c = parseConfig(parse(readFileSync(join(root, 'examples', 'basset.yaml'), 'utf8')), env).config;
+    expect(c.scout).toMatchObject({ enabled: true, notes_token_cap: 1500, notify_probe: { member: 'welcome' } });
+    expect(c.notifications.flows.some((f) => f.id === 'welcome')).toBe(true);
   });
 });

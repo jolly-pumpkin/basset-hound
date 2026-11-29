@@ -18,7 +18,7 @@ import { JobFailure } from './types.ts';
  * verification) or in_review (a reviewer asked for changes).
  */
 export function requestRevision(ctx: CoreContext, actor: string, pr: PrRow, from: 'verifying' | 'in_review', feedback: string, why: string): 'revise' | 'needs_human' {
-  const fix = fixConfig(ctx.config);
+  const fix = fixConfig(ctx.config, ctx.db);
   const t = ctx.db.repos.tickets.get(pr.ticket_id)!;
   if (t.state !== from) {
     ctx.db.repos.audit.insert({ actor, action: 'revise.skipped', subject: t.id, detail: { pr: pr.id, expected: from, state: t.state, why } });
@@ -43,7 +43,7 @@ export const reviseHandler: JobHandler = {
   implemented: true,
   timeoutMs: (ctx) => ((ctx.config.harness.timeout_s.revise ?? ctx.config.harness.timeout_s.fix ?? 2700) + 30 * 60) * 1000,
   async handle(job, ctx) {
-    fixConfig(ctx.config);
+    fixConfig(ctx.config, ctx.db);
     const p = ctx.params as { pr?: string; feedback?: string };
     const pr = p.pr ? ctx.db.repos.prs.get(p.pr) : undefined;
     if (!pr || !pr.head_sha || !pr.base_sha) throw new JobFailure(`revise: no PR ${p.pr ?? '(none)'} with base and head`);

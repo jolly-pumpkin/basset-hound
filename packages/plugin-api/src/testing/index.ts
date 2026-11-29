@@ -4,3 +4,5 @@
 export { describeTrackerContract, type TrackerHarness } from './tracker.ts';
 export { describeMessageSinkContract, type MessageSinkHarness } from './message-sink.ts';
 export { describeCodeHostContract, type CodeHostHarness } from './codehost.ts';
+export { describeNotifierContract, type NotifierHarness } from './notifier.ts';
+export { describeRouteSourceContract, type RouteSourceHarness } from './route-source.ts';

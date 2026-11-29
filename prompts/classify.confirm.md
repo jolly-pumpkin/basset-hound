@@ -17,3 +17,5 @@ the problem, say so.
 2. For each replay, answer: present, absent, or cannot_tell.
 </procedure>
 <output>Final message: one JSON object matching the schema. Nothing else.</output>
+
+<product_context>Environment notes (verified by code): {{notes.environment}}</product_context>

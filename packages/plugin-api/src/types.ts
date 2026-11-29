@@ -1,6 +1,6 @@
 // Shared types. Field names are normative (technical design, "Modules and core interfaces").
 
-export type Role = 'explore' | 'crawl_ui' | 'crawl_notify' | 'classify' | 'fix' | 'revise'
+export type Role = 'scout' | 'explore' | 'crawl_ui' | 'crawl_notify' | 'classify' | 'fix' | 'revise'
   | 'review_pr';                    // review_pr is optional, off by default
 
 export type Outcome = 'done' | 'nothing_found' | 'refused' | 'failed' | 'timeout';
@@ -27,7 +27,7 @@ export type Verdict = 'accepted' | 'rejected' | 'duplicate' | 'wont_fix';
 export interface EvidenceRef { id: string; kind: 'screenshot' | 'video' | 'trace'
   | 'console' | 'network' | 'dom' | 'message' | 'render'; uri: string; caption?: string }
 
-export const ROLES: readonly Role[] = ['explore', 'crawl_ui', 'crawl_notify', 'classify', 'fix', 'revise', 'review_pr'];
+export const ROLES: readonly Role[] = ['scout', 'explore', 'crawl_ui', 'crawl_notify', 'classify', 'fix', 'revise', 'review_pr'];
 export const OUTCOMES: readonly Outcome[] = ['done', 'nothing_found', 'refused', 'failed', 'timeout'];
 export const TICKET_STATES: readonly TicketState[] = ['new', 'triage', 'ready_to_fix', 'fixing', 'verifying',
   'in_review', 'needs_human', 'merged', 'archived', 'wont_fix'];
@@ -60,6 +60,8 @@ export interface PrStatus {
   checks: 'pending' | 'passed' | 'failed';
   reviews: { state: 'approved' | 'changes_requested' | 'commented'; author: string; body: string }[];
   mergedAt: string | null;
+  /** The merge commit once merged (recheck waits for it to be deployed). Optional for older plugins. */
+  mergeSha?: string | null;
 }
 
 export interface PrRecord { id: string; ticketId: string; repo: string; number: number | null;

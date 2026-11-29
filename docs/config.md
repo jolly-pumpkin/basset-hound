@@ -9,7 +9,22 @@ Rules the loader enforces:
 - **Production guard.** If `target.base_url` matches an entry in `production_hosts`, `init`, `tick` and `daemon` refuse to start unless `allow_production: true` is set.
 - Relative paths (such as `db`) resolve against the config file's directory.
 
-Required: `version: 1`, `name`, and `target` (`base_url`, `allowed_hosts`, `auth`, `accounts`). Everything else has defaults; run `basset config schema` to see them.
+Required: `version: 1`, `name`, and `target` (`base_url`, `allowed_hosts`, `accounts`). Everything else has defaults. Every key, type and default is listed in [config-reference.md](config-reference.md), which is generated from the schema.
+
+## Auth and the scout
+
+- `target.auth: {plugin, options}` picks the TargetAuth plugin (e.g. `auth-form-login`). If it is not set, `auth-recipe` replays the scout's verified login recipe for each account role.
+- The scout section:
+  - `enabled` (true). `basset init` runs the capability probe and one scout run per account role.
+  - `refresh_after_auth_failures` (3). guard queues `scout.refresh` for a role after this many `AUTH_WALL` / `SESSION_LOST` runs in 24 h.
+  - `refresh_cron` (`0 5 * * 1`): the weekly refresh.
+  - `notes_dir` (`./.basset/notes`): where the human-readable notes go.
+  - `notes_token_cap` (1500): the size of `{{notes.environment}}` per role prompt.
+  - `repo_scout` (false): learn and verify the install, start and test commands. `fix.repo.workdir_setup`, `fix.test_cmd` and `fix.single_test_cmd` win when set. With it on, the last two may be null.
+  - `notify_probe` (`{}`): `{ <account role>: <flow id> }`, the harmless notification flow the scout may trigger and code re-runs to verify notification facts.
+- `harness.interactive: {inner: claude-code | custom, command}`: the debug-only interactive adapter (tmux; `basset attach`).
+- `discovery.route_sources`: RouteSource plugin ids, or `{plugin, options}` (`routes-openapi: {file | url, methods, base_path}`, `routes-nextjs: {dir, dist_dir}`).
+- `notifier`: `notifier-console` (default; `{stream}`) or `notifier-webhook` (`{url, headers, timeout_ms}`; header values holding secrets must be `${ENV}` references).
 
 Settings marked OPEN in the design ship with their default behind config: `review_pr.enabled` (false) and `limits.evidence_retention_days` (30).
 
@@ -30,7 +45,6 @@ Settings marked OPEN in the design ship with their default behind config: `revie
   - Exactly one of `app: {app_id, private_key, installation_id}` (preferred; a short-lived token per job) or `token` (a fine-grained token; doctor warns it is long-lived).
   - Optional: `api_url` (GitHub Enterprise Server) and `git_url`.
 - `review_pr: {enabled, harness, model}` (OPEN, off): the optional PR reviewer. `harness` defaults to the other model family from the fixer's.
-- `scout.repo_scout` must stay `false` until the scout is built (design addenda 15 and 20).
 
 ## Notifications (M5)
 

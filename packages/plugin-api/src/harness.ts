@@ -23,6 +23,8 @@ export interface JobSpec {
   model: string | null;            // resolved alias, null = harness default
   timeoutMs: number; maxSpendUsd: number;
   env: Record<string, string>;     // role-scoped credentials only
+  /** The sandbox image to use instead of the role's own (the repo scout runs in the fix image). */
+  sandboxImage?: string;
 }
 
 export interface HarnessResult {

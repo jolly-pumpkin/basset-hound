@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   BrowserSession, Guard, GuardRefusal, launchBrowser, newJobContext, SignalHub,
-  type EvidenceWriter, type JobContext, type RawFinding,
+  type EvidenceWriter, type JobContext, type RawFinding, type SessionEnvironment,
 } from '@basset/browser';
 import { ToolRefusal } from '@basset/mcp-server';
 import type { EvidenceStore, TargetAuth, TestAccount } from '@basset/plugin-api';
@@ -18,6 +18,11 @@ import type { CoreContext } from './jobs/types.ts';
 import type { RunHandlers } from './mcp.ts';
 import { PluginRegistry } from './plugins.ts';
 import { templatePath } from './routes.ts';
+import { Facts, parseFactValue } from './facts.ts';
+import { AUTH_RECIPE, authRef } from './scout/recipe.ts';
+import { PlaceholderError, isPlaceholder, placeholdersIn, substitute } from './scout/placeholders.ts';
+import { createRedactor } from './log.ts';
+import { notifySinks } from './jobs/crawl-notify.ts';
 
 const registries = new WeakMap<BassetConfig, Promise<PluginRegistry>>();
 
@@ -90,13 +95,43 @@ export interface BrowserJobOptions {
   viewport?: { w: number; h: number };
   /** Off for probes and discovery to keep them fast. */
   record?: boolean;
+  /** false: start logged out (the scout learns how to log in). Default: log in through TargetAuth. */
+  login?: boolean;
+  /**
+   * The scout's browser: browser.type substitutes placeholders ({{account.password}}, ...) and the
+   * step records the placeholder; snapshot DOM is redacted of every loaded secret.
+   */
+  scout?: boolean;
+  /** Apply verified interruption and readiness facts (default true; off for the scout, which learns them). */
+  environment?: boolean;
+}
+
+/** The TargetAuth plugin for this deployment (the configured one, else auth-recipe). */
+export async function targetAuth(ctx: CoreContext): Promise<TargetAuth> {
+  const plugins = await pluginsFor(ctx);
+  const ref = authRef(ctx.config);
+  return await plugins.create('auth', ref.plugin, ref.options) as TargetAuth;
+}
+
+/** Interruptions and readiness signals verified for an account role, for BrowserSession. */
+export function sessionEnvironment(ctx: CoreContext, accountRole: string | null): SessionEnvironment {
+  const facts = new Facts(ctx.db).active(accountRole, ['interruption', 'readiness']);
+  const interruptions = facts.filter((f) => f.kind === 'interruption').map((f) => {
+    const v = parseFactValue<{ name: string; dismiss_selector: string }>(f);
+    return { name: v.name, selector: v.dismiss_selector };
+  });
+  const readiness = new Map(facts.filter((f) => f.kind === 'readiness').map((f) => {
+    const v = parseFactValue<{ route: string; ready_selector: string | null; gone_selector: string | null }>(f);
+    return [templatePath(v.route), { ready: v.ready_selector, gone: v.gone_selector }] as const;
+  }));
+  return { interruptions, readinessFor: (path) => readiness.get(templatePath(path)) };
 }
 
 export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Promise<BrowserJob> {
   const plugins = await pluginsFor(ctx);
   const t = ctx.config.target;
   const store = await plugins.create('evidence', ctx.config.evidence.plugin, ctx.config.evidence.options);
-  const auth = await plugins.create('auth', t.auth.plugin, t.auth.options) as TargetAuth;
+  const auth = await targetAuth(ctx);
   const evidence = evidenceWriter(ctx, store, o.runId);
   const account = accountFor(ctx, o.accountId);
   const guard = guardFor(ctx, o.actor);
@@ -106,12 +141,16 @@ export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Pr
     job = await newJobContext(browser, {
       baseUrl: t.base_url, allowedHosts: t.allowed_hosts, thirdPartyHosts: t.third_party_hosts,
       viewport: o.viewport ?? ctx.config.crawl.viewports[0] ?? { w: 1280, h: 800 },
-      account, auth, recordDir: mkdtempSync(join(tmpdir(), 'basset-rec-')),
+      account, auth: o.login === false ? undefined : auth, recordDir: mkdtempSync(join(tmpdir(), 'basset-rec-')),
       video: o.record ?? true, trace: o.record ?? true,
       onBlocked: (url) => ctx.db.repos.audit.insert({ actor: o.actor, action: 'browser.blocked_request', subject: url }),
     });
   } catch (e) {
     await browser.close();
+    // A login recipe that fails on replay is one of scout.refresh's triggers (guard reads this row).
+    if (authRef(ctx.config).plugin === AUTH_RECIPE && o.login !== false) {
+      ctx.db.repos.audit.insert({ actor: o.actor, action: 'auth.recipe_failed', subject: account.role, detail: { account: account.id, error: (e as Error).message } });
+    }
     throw e;
   }
   const hub = new SignalHub({
@@ -123,6 +162,22 @@ export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Pr
     },
   });
   const session = new BrowserSession(job, guard, hub, evidence);
+  if (o.environment !== false && !o.scout) session.setEnvironment(sessionEnvironment(ctx, account.role));
+  const since = new Date();
+  const sinks = o.scout ? await notifySinks(ctx).catch(() => null) : null;
+  const redact = createRedactor(ctx.secrets ?? []);
+  // The scout types placeholders; the real value is filled here and never recorded or shown.
+  const typeFor = async (selector: string, text: string) => {
+    if (!o.scout || !placeholdersIn(text).length) return session.type(selector, text);
+    try {
+      const real = await substitute(text, { account, sinks, since, allowedHosts: t.allowed_hosts });
+      return await session.type(selector, real, { record: text });
+    } catch (e) {
+      if (e instanceof PlaceholderError) throw new ToolRefusal('placeholder', e.message);
+      throw e;
+    }
+  };
+  const typeArgOk = (text: string) => !o.scout || !text.length || isPlaceholder(text) || !placeholdersIn(text).length;
   const refusals = <A extends unknown[], R>(fn: (...a: A) => Promise<R>) => async (...a: A): Promise<R> => {
     try { return await fn(...a); } catch (e) {
       if (e instanceof GuardRefusal) throw new ToolRefusal(e.code, e.message);
@@ -134,10 +189,17 @@ export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Pr
     handlers: () => ({
       'browser.navigate': refusals((a) => session.navigate(String(a.path))),
       'browser.click': refusals((a) => session.click(String(a.selector))),
-      'browser.type': refusals((a) => session.type(String(a.selector), String(a.text))),
+      'browser.type': refusals(async (a) => {
+        const text = String(a.text);
+        if (!typeArgOk(text)) throw new ToolRefusal('placeholder', 'type a placeholder on its own, e.g. {{account.password}}');
+        return typeFor(String(a.selector), text);
+      }),
       'browser.select': refusals((a) => session.select(String(a.selector), a.values as string[])),
       'browser.press': refusals((a) => session.press(String(a.key))),
-      'browser.snapshot': () => session.snapshot(),
+      'browser.snapshot': async () => {
+        const s = await session.snapshot();
+        return o.scout ? { ...s, dom: redact(s.dom) } : s;
+      },
       'browser.signals': () => session.signals(),
       'evidence.capture': (a) => session.capture(String(a.label)),
     }),
@@ -178,7 +240,8 @@ export function storeRawFinding(ctx: CoreContext, runId: string, f: RawFinding):
 export async function writeStorageState(ctx: CoreContext, accountId?: string | null, path?: string): Promise<string> {
   const plugins = await pluginsFor(ctx);
   const t = ctx.config.target;
-  const auth = await plugins.create('auth', t.auth.plugin, t.auth.options) as TargetAuth;
+  const auth = await targetAuth(ctx);
+  void plugins;
   const browser = await launchBrowser();
   try {
     const job = await newJobContext(browser, {

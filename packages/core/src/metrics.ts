@@ -104,3 +104,19 @@ export function formatMetrics(m: Metrics): string {
   lines.push(`Coverage: ${pct(m.coverage.coverage)} (${m.coverage.visited} of ${m.coverage.routes} routes visited in 7 days)`);
   return lines.join('\n');
 }
+
+/** The local calendar day (YYYY-MM-DD) of an instant in a time zone (schedule.tz). */
+export function localDay(at: Date, tz: string): string {
+  const p = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at);
+  const g = (t: string) => p.find((x) => x.type === t)!.value;
+  return `${g('year')}-${g('month')}-${g('day')}`;
+}
+
+/** Spend so far today (local midnight in `tz`): the sum of runs.cost_usd for runs started today. */
+export function spendToday(db: Db, tz: string, now: Date = new Date()): number {
+  const today = localDay(now, tz);
+  const since = new Date(now.getTime() - 50 * 3600_000).toISOString();
+  return db.all<{ started_at: string; cost_usd: number }>('SELECT started_at, cost_usd FROM runs WHERE cost_usd IS NOT NULL AND started_at >= :since', { since })
+    .filter((r) => localDay(new Date(r.started_at), tz) === today)
+    .reduce((s, r) => s + r.cost_usd, 0);
+}

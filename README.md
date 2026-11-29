@@ -11,10 +11,13 @@ An open-source, harness-agnostic loop that hunts customer-visible UI and notific
 > - M4: classify, board, triage, metrics
 > - M5: notification hunting
 > - M6: fixer, verification, revise
+> - M7: operations: the scout, digest, housekeeping, recheck, spend caps; opencode and gemini adapters; docs; nightly end-to-end run
 >
-> Operations land in M7. See `docs/` for what works today.
+> Pending: real-model conformance runs on a signed-in runner, the nightly run's five green nights, and an outside install from this README. The public release waits on approval (open question 1). See `docs/release-checklist.md`.
 
 ## Quick start (demo app)
+
+The full walk-through, which needs no model for most of it, is [docs/quickstart.md](docs/quickstart.md). In short:
 
 Needs Bun 1.4 or later (Node 22.18+ also works for the test suites).
 
@@ -24,7 +27,7 @@ bun run demo                                  # demo app with planted bugs on ht
 
 cp examples/.env.example .env                 # fixture credentials only
 bun run basset --config examples/basset.yaml doctor              # config, plugins, harness CLIs, Docker
-bun run basset --config examples/basset.yaml init                # routes from seeds, sitemap and the explore role
+bun run basset --config examples/basset.yaml init                # capability probe, scout per account role, then routes
 bun run basset --config examples/basset.yaml map review          # confirm routes, tasks and denylist proposals
 bun run basset --config examples/basset.yaml run probe.timing --wait   # timing probes on pinned flows (no model)
 bun run basset --config examples/basset.yaml run crawl.ui --wait       # one UI crawl (needs a harness CLI)
@@ -45,14 +48,14 @@ Common commands: `basset map list`, `basset prompts render <role>`, `basset harn
 | `packages/plugin-api` | Types and interfaces; the only package plugins import |
 | `packages/core` | Config, SQLite store, queue, scheduler, board (ticket state machine), jobs |
 | `packages/cli` | The `basset` binary |
-| `packages/harness` | Harness adapters (claude-code, codex, FakeHarness), shared base behavior, Docker sandboxes |
+| `packages/harness` | Harness adapters (claude-code, codex, opencode, gemini, interactive for debugging, FakeHarness), shared base behavior, Docker sandboxes |
 | `packages/mcp-server` | Basset's MCP server: role tokens, every tool call audited |
 | `packages/browser` | Playwright contexts, allowlist/denylist guard, signal collectors, timing probes |
-| `packages/plugins-oss` | evidence-local, auth-form-login, tracker-github and sink-mailpit so far |
+| `packages/plugins-oss` | evidence-local, auth-form-login, auth-recipe, tracker-github, codehost-github, sink-mailpit, notifier-console, notifier-webhook, routes-openapi, routes-nextjs |
 | `packages/review-ui` | The review UI (`basset ui`): Gate 1 with evidence inline, Hono on 127.0.0.1 |
 | `packages/notify` | Message parsing and the deterministic notification checks |
-| `prompts/` | Role prompts and result schemas, copied from the prompt templates doc |
-| `conformance/` | Harness conformance cases H1 to H8, H11 and M4D (three days on the demo app) |
+| `prompts/` | Role prompts (the scout among them) and result schemas, copied from the prompt templates doc |
+| `conformance/` | Harness conformance cases H1 to H11 and M4D, and the nightly end-to-end run |
 | `docker/` | Per-role sandbox images and the egress proxy |
 | `fixtures/demo-app` | Next.js app with planted bugs, decoys and a product-call ticket (`expected.yaml`) |
 | `examples/basset.yaml` | Config targeting the demo app |

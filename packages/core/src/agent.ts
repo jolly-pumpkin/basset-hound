@@ -13,6 +13,7 @@ import type { JobRow } from './db/index.ts';
 import type { CoreContext } from './jobs/types.ts';
 import type { RunHandlers } from './mcp.ts';
 import { renderPrompt } from './prompts.ts';
+import { notesFor } from './scout/notes.ts';
 
 /**
  * Environment passed to each harness inside its sandbox. Harnesses run on their CLI's own login
@@ -22,6 +23,8 @@ import { renderPrompt } from './prompts.ts';
 export const HARNESS_ENV: Record<string, string[]> = {
   'claude-code': ['CLAUDE_CODE_OAUTH_TOKEN'],
   codex: [],
+  opencode: [],
+  gemini: [],
 };
 
 export function dataDir(config: BassetConfig): string { return dirname(config.db); }
@@ -63,6 +66,21 @@ export interface RoleRunOptions {
   timeoutMs?: number;
   /** Run in this directory (fix and revise: the target repo's checkout) instead of a fresh one. */
   workdir?: string;
+  /**
+   * The account role this run works as, for the {{notes.environment}} slot. Default: the role of
+   * the job's `account` param, else the first account's role.
+   */
+  accountRole?: string | null;
+  /** The sandbox image to run in instead of the role's (the repo scout runs in the fix image). */
+  sandboxImage?: string;
+}
+
+/** The account role a job works as: its `account` param's role, else the first account's. */
+export function accountRoleOf(config: BassetConfig, job: JobRow): string | null {
+  let account: unknown;
+  try { account = (JSON.parse(job.params || '{}') as Record<string, unknown>).account; } catch { account = undefined; }
+  const a = config.target.accounts.find((x) => x.id === account) ?? config.target.accounts[0];
+  return a?.role ?? null;
 }
 
 /** revise is a fix round: without its own entry it uses fix's timeout and spend cap. */
@@ -88,10 +106,13 @@ export async function runRole(ctx: CoreContext, o: RoleRunOptions): Promise<Role
   const harnessName = o.harness ?? resolved.harness;
   const adapter = ctx.harnesses.get(harnessName);
   const template = o.template ?? (o.role as PromptTemplate);
-  const prompt = renderPrompt(config, template, o.slots ?? {}, { mode: o.mode, db, input: o.input });
+  const accountRole = o.accountRole !== undefined ? o.accountRole : accountRoleOf(config, o.job);
+  const notes = notesFor(db, config, template === 'classify.confirm' ? 'classify' : o.role, accountRole);
+  const prompt = renderPrompt(config, template, { 'notes.environment': notes.text, ...o.slots }, { mode: o.mode, db, input: o.input });
   const model = o.model !== undefined ? o.model : resolved.model;
   const runId = db.repos.runs.start({ jobId: o.job.id, role: o.role, harness: adapter.name, model,
     mode: o.mode ?? null, promptHash: prompt.hash });
+  if (notes.factIds.length) db.repos.runs.setFactIds(runId, notes.factIds);
   const workdir = o.workdir ?? join(dataDir(config), 'work', runId);
   const fb = FALLBACK_ROLE[o.role];
   mkdirSync(workdir, { recursive: true });
@@ -106,6 +127,7 @@ export async function runRole(ctx: CoreContext, o: RoleRunOptions): Promise<Role
     timeoutMs: o.timeoutMs ?? (config.harness.timeout_s[o.role] ?? (fb && config.harness.timeout_s[fb]) ?? 600) * 1000,
     maxSpendUsd: config.limits.per_job_spend_usd[o.role] ?? (fb && config.limits.per_job_spend_usd[fb]) ?? 0,
     env: roleEnv(adapter.name),
+    ...(o.sandboxImage ? { sandboxImage: o.sandboxImage } : {}),
   };
   let res: HarnessResult;
   try {

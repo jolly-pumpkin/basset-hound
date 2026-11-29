@@ -2,6 +2,7 @@
 // fixer never touched. The verifier never edits the branch and never sees the fixer's transcript.
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import type { EffectiveFix } from '../codehost.ts';
 import type { CodeHost } from '@basset/plugin-api';
 import type { CommandRunner } from '../commands.ts';
 import type { BassetConfig } from '../config/schema.ts';
@@ -19,7 +20,7 @@ export const CI_TIMEOUT_MS = 60 * 60_000;
 
 export interface VerifyEnv {
   config: BassetConfig;
-  fix: NonNullable<BassetConfig['fix']>;
+  fix: EffectiveFix;
   commands: CommandRunner;
   remote: GitRemote;
   host: CodeHost;

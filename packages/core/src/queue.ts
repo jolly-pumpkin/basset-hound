@@ -37,6 +37,24 @@ WHERE id = (
   ORDER BY priority DESC, not_before, created_at LIMIT 1)
 RETURNING *;`;
 
+/** SQLITE_BUSY that outlasted busy_timeout (several processes contending for the write lock). */
+function isBusy(e: unknown): boolean {
+  const err = e as { code?: string; errcode?: number; message?: string };
+  return err?.errcode === 5 || err?.code === 'SQLITE_BUSY' || /database is locked/i.test(err?.message ?? '');
+}
+
+/**
+ * Retries a write a few times when SQLITE_BUSY outlasts busy_timeout (5 s per attempt). Each
+ * operation is one short transaction, so a retry is safe: it either committed or did nothing.
+ */
+export function retryBusy<T>(fn: () => T, attempts = 4): T {
+  for (let i = 1; ; i++) {
+    try { return fn(); } catch (e) {
+      if (!isBusy(e) || i >= attempts) throw e;
+    }
+  }
+}
+
 export class Queue {
   readonly #db: Db;
   constructor(db: Db) { this.#db = db; }
@@ -62,21 +80,23 @@ export class Queue {
 
   claim(worker: string, kinds: readonly string[]): JobRow | null {
     if (!kinds.length) return null;
-    return this.#db.tx(() =>
-      this.#db.get<JobRow>(CLAIM_SQL, { worker, kinds: JSON.stringify(kinds) }) ?? null);
+    return retryBusy(() => this.#db.tx(() =>
+      this.#db.get<JobRow>(CLAIM_SQL, { worker, kinds: JSON.stringify(kinds) }) ?? null));
   }
 
   /** Extends the lease. Returns false when the lease was lost (the job must abort). */
   heartbeat(jobId: string, worker: string): boolean {
-    const r = this.#db.run(`UPDATE jobs SET lease_until = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+${LEASE_SECONDS} seconds')
-      WHERE id = :id AND lease_owner = :worker AND state = 'running'`, { id: jobId, worker });
+    // BEGIN IMMEDIATE takes the write lock first, so a concurrent writer makes this wait (busy_timeout)
+    // instead of failing with SQLITE_BUSY_SNAPSHOT, which an autocommit read-then-write gets in WAL mode.
+    const r = retryBusy(() => this.#db.tx(() => this.#db.run(`UPDATE jobs SET lease_until = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+${LEASE_SECONDS} seconds')
+      WHERE id = :id AND lease_owner = :worker AND state = 'running'`, { id: jobId, worker })));
     return r.changes === 1;
   }
 
   /** Marks a job done. Returns false if this worker no longer holds the lease. */
   complete(jobId: string, worker: string): boolean {
-    const r = this.#db.run(`UPDATE jobs SET state = 'done', finished_at = :now, lease_owner = NULL, lease_until = NULL,
-      error = NULL WHERE id = :id AND lease_owner = :worker AND state = 'running'`, { id: jobId, worker, now: iso() });
+    const r = retryBusy(() => this.#db.tx(() => this.#db.run(`UPDATE jobs SET state = 'done', finished_at = :now, lease_owner = NULL, lease_until = NULL,
+      error = NULL WHERE id = :id AND lease_owner = :worker AND state = 'running'`, { id: jobId, worker, now: iso() })));
     return r.changes === 1;
   }
 

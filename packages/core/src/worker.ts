@@ -3,6 +3,7 @@
 import { hostname } from 'node:os';
 import { ulid } from './ids.ts';
 import type { JobRow } from './db/index.ts';
+import { checkSpend } from './jobs/guard.ts';
 import { deadJobHook } from './jobs/hooks.ts';
 import type { JobRegistry } from './jobs/registry.ts';
 import type { CoreContext, JobHandler } from './jobs/types.ts';
@@ -178,6 +179,8 @@ export class WorkerPool {
       } finally {
         clearInterval(hb);
         if (timer) clearTimeout(timer);
+        // The daily spend cap stops work between guard ticks too (technical design: "spend caps pause all work").
+        try { if (checkSpend(ctx, 'worker').paused) log.warn('daily spend cap reached: all work paused'); } catch { /* never fail a job on this */ }
         this.#inFlight.delete(job.id);
         this.#wake.abort();
       }

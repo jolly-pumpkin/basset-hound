@@ -15,6 +15,8 @@ const run = promisify(execFile);
 
 /** Which image each role runs in (docker/<image>.Dockerfile). */
 export const ROLE_IMAGE: Record<Role, string> = {
+  // The scout browses like a crawler; the repo scout (scout.repo) asks for the fix image instead.
+  scout: 'crawl',
   explore: 'crawl', crawl_ui: 'crawl', crawl_notify: 'crawl',
   classify: 'classify',
   fix: 'fix', revise: 'fix',
@@ -32,6 +34,12 @@ export const ROLE_IMAGE: Record<Role, string> = {
 export const MODEL_API_HOSTS: Record<string, string[]> = {
   'claude-code': ['api.anthropic.com:443', 'console.anthropic.com:443'],
   codex: ['api.openai.com:443', 'chatgpt.com:443', 'auth.openai.com:443'],
+  // opencode runs on whichever provider its login is for (opencode's own gateway, Anthropic or
+  // OpenAI); models.dev is not needed (OPENCODE_DISABLE_MODELS_FETCH). Not yet confirmed by a sandboxed run.
+  opencode: ['opencode.ai:443', 'api.anthropic.com:443', 'console.anthropic.com:443', 'api.openai.com:443', 'auth.openai.com:443'],
+  // Gemini CLI on a Google login: Code Assist, the Gemini API and the OAuth token refresh. Not yet
+  // confirmed by a sandboxed run.
+  gemini: ['cloudcode-pa.googleapis.com:443', 'generativelanguage.googleapis.com:443', 'oauth2.googleapis.com:443'],
 };
 
 export interface EgressPolicy {
@@ -56,7 +64,7 @@ export function egressFor(role: Role | CommandSandbox, opts: { harness: string; 
   const model = MODEL_API_HOSTS[opts.harness] ?? [];
   const mcp = opts.mcpHost ? [opts.mcpHost] : [];
   switch (role) {
-    case 'explore': case 'crawl_ui': case 'crawl_notify': case 'classify': case 'review_pr':
+    case 'scout': case 'explore': case 'crawl_ui': case 'crawl_notify': case 'classify': case 'review_pr':
     case 'fix': case 'revise':
       return { hosts: [...mcp, ...model] };
     case 'setup':

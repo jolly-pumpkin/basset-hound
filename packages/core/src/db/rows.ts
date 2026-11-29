@@ -16,6 +16,7 @@ export interface RunRow {
   outcome: 'done' | 'nothing_found' | 'refused' | 'failed' | 'timeout' | null;
   refusal_code: string | null; input_tokens: number | null; output_tokens: number | null;
   cost_usd: number | null; wall_ms: number | null; transcript_uri: string | null; result_json: string | null;
+  fact_ids: string | null;
 }
 
 export interface TicketRow {
@@ -23,6 +24,8 @@ export interface TicketRow {
   route_id: string | null; primary_finding_id: string; duplicate_of: string | null;
   repro_script_uri: string | null; external_tracker: string | null; external_id: string | null;
   external_url: string | null; created_at: string; updated_at: string;
+  /** Migration 0005: the merged ticket whose bug recheck found still present. */
+  regression_of?: string | null;
 }
 
 export interface TicketEventRow {
@@ -40,6 +43,7 @@ export interface PrRow {
   state: 'draft' | 'verifying' | 'ready' | 'changes_requested' | 'merged' | 'closed';
   revision_rounds: number; changed_lines: number | null; base_sha: string | null; head_sha: string | null;
   created_at: string; merged_at: string | null;
+  merge_sha?: string | null; rechecked_at?: string | null;
 }
 
 export interface VerificationRow {

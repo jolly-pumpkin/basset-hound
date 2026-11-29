@@ -9,17 +9,14 @@ import { SMS_SINK } from './sms-webhook.ts';
 import type { BassetConfig } from './config/schema.ts';
 import type { Db } from './db/index.ts';
 import { PluginRegistry } from './plugins.ts';
+import { authRef } from './scout/recipe.ts';
+import { Facts, parseFactValue } from './facts.ts';
+import { REFRESH_WANTED } from './scout/triggers.ts';
 
 const run = promisify(execFile);
 
 export type CheckStatus = 'ok' | 'warn' | 'fail';
 export interface Check { name: string; status: CheckStatus; detail: string }
-
-/** Plugins named in the design that are not built yet, and the milestone they land in. */
-export const UNBUILT_PLUGINS: Record<string, string> = {
-  'notifier-console': 'a later milestone', 'notifier-webhook': 'a later milestone',
-  'routes-openapi': 'a later milestone', 'routes-nextjs': 'a later milestone',
-};
 
 export interface DoctorDeps {
   config: BassetConfig;
@@ -46,20 +43,16 @@ export async function doctor(d: DoctorDeps): Promise<Check[]> {
     add('plugins', 'ok', plugins.loaded.map((p) => `${p.name} (api v${p.apiVersion})`).join(', ') || 'none');
   } catch (e) { add('plugins', 'fail', (e as Error).message); }
   const wanted: [PluginKind, string, Record<string, unknown>][] = [
-    ['auth', config.target.auth.plugin, config.target.auth.options],
+    ['auth', authRef(config).plugin, authRef(config).options],
     ['evidence', config.evidence.plugin, config.evidence.options],
     ['notifier', config.notifier.plugin, config.notifier.options],
   ];
   if (config.code_host) wanted.push(['codeHost', config.code_host.plugin, config.code_host.options]);
   if (config.board.tracker !== 'tracker-local') wanted.push(['tracker', config.board.tracker, config.board.tracker_options]);
-  for (const id of config.discovery.route_sources) wanted.push(['routeSource', id, {}]);
+  for (const ref of config.discovery.route_sources) wanted.push(['routeSource', typeof ref === 'string' ? ref : ref.plugin, typeof ref === 'string' ? {} : ref.options]);
   for (const [kind, id, opts] of wanted) {
     const name = `plugin ${kind} ${id}`;
-    if (!plugins.has(kind, id)) {
-      const when = UNBUILT_PLUGINS[id];
-      add(name, when ? 'warn' : 'fail', when ? `not built yet (lands in ${when})` : 'no installed plugin provides it');
-      continue;
-    }
+    if (!plugins.has(kind, id)) { add(name, 'fail', 'no installed plugin provides it'); continue; }
     try { await plugins.create(kind, id, opts); add(name, 'ok', 'loads with the configured options'); } catch (e) {
       add(name, 'fail', (e as Error).message);
     }
@@ -78,6 +71,13 @@ export async function doctor(d: DoctorDeps): Promise<Check[]> {
     try { adapter = d.harnesses.get(h); } catch (e) { add(`harness ${h}`, 'fail', (e as Error).message); continue; }
     const r = await adapter.health();
     add(`harness ${h}`, r.ok ? 'ok' : 'fail', [r.version, r.detail].filter(Boolean).join(': ') || (r.ok ? 'ok' : 'unhealthy'));
+    // A harness version change since the scout's capability probe queues scout.refresh (guard).
+    const known = new Facts(d.db).activeOne('capability', null, `harness:${h}`);
+    const before = known ? (parseFactValue<{ value?: { version?: string | null } }>(known).value?.version ?? null) : null;
+    if (r.ok && before && r.version && before !== r.version) {
+      d.db.repos.settings.set(REFRESH_WANTED, { reason: `harness ${h} changed from ${before} to ${r.version}`, at: new Date().toISOString() });
+      add(`harness ${h} version`, 'warn', `changed from ${before} to ${r.version}; guard will queue scout.refresh`);
+    }
   }
 
   // Docker: the daemon answers, and the role images exist.

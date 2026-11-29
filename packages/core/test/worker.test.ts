@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { defaultRegistry, FrozenClock, latestSlot, enqueueDueClockJobs, startDaemon, tick, WorkerPool, KEYS } from '../src/index.ts';
+import { defaultRegistry, notImplemented, FrozenClock, latestSlot, enqueueDueClockJobs, startDaemon, tick, WorkerPool, KEYS } from '../src/index.ts';
 import { Cron } from 'croner';
 import { testContext } from './helpers.ts';
 
@@ -21,10 +21,11 @@ describe('workers', () => {
   it('a failed outcome retries with backoff; unimplemented kinds fail clearly', async () => {
     const ctx = testContext(); cleanups.push(ctx.cleanup);
     const { job } = ctx.queue.enqueue({ kind: 'echo', params: { outcome: 'failed' }, createdBy: 'test' });
-    const { job: crawl } = ctx.queue.enqueue({ kind: 'recheck', createdBy: 'test' });
-    await tick(ctx, defaultRegistry());
+    // Every design job kind is built since M7; a registered but unbuilt kind still fails clearly.
+    const { job: crawl } = ctx.queue.enqueue({ kind: 'future.kind', createdBy: 'test' });
+    await tick(ctx, defaultRegistry().register(notImplemented('future.kind')));
     expect(ctx.db.repos.jobs.get(job.id)).toMatchObject({ state: 'queued', attempts: 1, error: 'echo run ended failed' });
-    expect(ctx.db.repos.jobs.get(crawl.id)!.error).toMatch(/not implemented yet \(lands in M7\)/);
+    expect(ctx.db.repos.jobs.get(crawl.id)!.error).toMatch(/not implemented yet \(lands in a later milestone\)/);
   });
 
   it('enforces the job timeout', async () => {
@@ -111,7 +112,7 @@ describe('scheduler', () => {
     clock.set('2026-11-28T15:10:00Z');                              // down for 4 hours
     expect(enqueueDueClockJobs(ctx, reg)).toEqual([{ kind: 'guard', slot: '2026-11-28T15:00:00.000Z', created: true }]);
     expect(ctx.db.repos.settings.get(KEYS.lastSlot('guard'))).toBe('2026-11-28T15:00:00.000Z');
-    // Unimplemented clock kinds are not scheduled (digest lands in M7).
+    // digest runs on weekdays at 17:00 only (2026-11-28 is a Saturday).
     expect(ctx.db.repos.jobs.list({ kind: 'digest' })).toHaveLength(0);
   });
 });

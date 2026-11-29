@@ -9,7 +9,7 @@ FROM ${BASE}
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl git \
   && rm -rf /var/lib/apt/lists/*
-RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.332 @openai/codex@0.172.0 bun@1.4.4 \
+RUN npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.332 @openai/codex@0.172.0 opencode-ai@1.19.6 @google/gemini-cli@0.71.1 bun@1.4.4 \
   && npm cache clean --force
 # The checkout is bind-mounted from the host (another owner): let git work in it.
 RUN git config --system --add safe.directory '*'
