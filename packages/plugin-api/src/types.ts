@@ -60,6 +60,8 @@ export interface PrStatus {
   checks: 'pending' | 'passed' | 'failed';
   reviews: { state: 'approved' | 'changes_requested' | 'commented'; author: string; body: string }[];
   mergedAt: string | null;
+  /** The merge commit once merged (recheck waits for it to be deployed). Optional for older plugins. */
+  mergeSha?: string | null;
 }
 
 export interface PrRecord { id: string; ticketId: string; repo: string; number: number | null;

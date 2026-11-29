@@ -63,6 +63,9 @@ export * from './scout/repo.ts';
 export * from './notifier.ts';
 export * from './scout/triggers.ts';
 export * from './jobs/scout-refresh.ts';
+export * from './jobs/digest.ts';
+export * from './jobs/housekeeping.ts';
+export * from './jobs/recheck.ts';
 export * from './jobs/verify.ts';
 export * from './verify/checks.ts';
 export * from './verify/diff.ts';
@@ -112,6 +115,8 @@ export function harnessesFor(config: BassetConfig, mcp: McpHub, runner: 'docker'
   const real = defaultHarnesses({ transcriptDir, runner: runnerFor('claude-code') });
   reg.register(real.get('claude-code'));
   reg.register(defaultHarnesses({ transcriptDir, runner: runnerFor('codex') }).get('codex'));
+  reg.register(defaultHarnesses({ transcriptDir, runner: runnerFor('opencode') }).get('opencode'));
+  reg.register(defaultHarnesses({ transcriptDir, runner: runnerFor('gemini') }).get('gemini'));
   // Debug only: runs on the host in tmux, and refuses the docker runner.
   reg.register(new InteractiveAdapter({ transcriptDir, runner: runner === 'docker' ? runnerFor('interactive') : local,
     inner: config.harness.interactive.inner, command: config.harness.interactive.command ?? undefined }));

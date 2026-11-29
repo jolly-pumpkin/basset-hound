@@ -22,7 +22,7 @@ interface Issue { number: number; title: string; body: string; state: string; la
 interface Event { at: string; actor: string; event: string; label: string; issue: number }
 interface Comment { at: string; actor: string; body: string; issue: number }
 interface Pull { number: number; title: string; body: string; head: string; base: string; draft: boolean; state: 'open' | 'closed';
-  merged_at: string | null }
+  merged_at: string | null; merge_commit_sha?: string | null }
 interface Review { pull: number; actor: string; state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED'; body: string }
 
 export class FakeGithub {
@@ -66,7 +66,7 @@ export class FakeGithub {
 
   #pullJson(p: Pull) {
     return { ...PULL, number: p.number, node_id: `PR_node_${p.number}`, title: p.title, body: p.body, state: p.state, draft: p.draft,
-      merged: p.merged_at !== null, merged_at: p.merged_at,
+      merged: p.merged_at !== null, merged_at: p.merged_at, merge_commit_sha: p.merge_commit_sha ?? null,
       url: `https://api.github.com/repos/${this.repo}/pulls/${p.number}`, html_url: `https://github.com/${this.repo}/pull/${p.number}`,
       head: { ...(PULL.head as object), ref: p.head, sha: this.ref(p.head) }, base: { ...(PULL.base as object), ref: p.base, sha: this.ref(p.base) } };
   }
@@ -96,7 +96,13 @@ export class FakeGithub {
       review: (n: number, state: 'approved' | 'changes_requested' | 'commented', body: string) => {
         this.reviews.push({ pull: n, actor: login, body, state: ({ approved: 'APPROVED', changes_requested: 'CHANGES_REQUESTED', commented: 'COMMENTED' } as const)[state] });
       },
-      merge: (n: number) => { const p = this.pulls.get(n)!; p.merged_at = this.#now(); p.state = 'closed'; },
+      /** Merges the PR as a fast-forward of its base (the merge commit is the head), as a rebase merge would. */
+      merge: (n: number) => {
+        const p = this.pulls.get(n)!;
+        const head = this.ref(p.head);
+        if (head) { this.setRef(p.base, head); p.merge_commit_sha = head; }
+        p.merged_at = this.#now(); p.state = 'closed';
+      },
     };
   }
 

@@ -23,6 +23,8 @@ import { notesFor } from './scout/notes.ts';
 export const HARNESS_ENV: Record<string, string[]> = {
   'claude-code': ['CLAUDE_CODE_OAUTH_TOKEN'],
   codex: [],
+  opencode: [],
+  gemini: [],
 };
 
 export function dataDir(config: BassetConfig): string { return dirname(config.db); }

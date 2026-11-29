@@ -56,6 +56,45 @@ Verified on 2026-11-28 by running each CLI's `--help` and real or stub invocatio
 
 Codex reports tokens but not cost, so it has `reportsCost: false` and the spend cap is by timeout only. No real codex run has been made from the build environment: codex is not signed in there, and its network blocks api.openai.com.
 
+### `opencode`: opencode 1.19.6 (status: partial, H1–H11 pending a signed-in run)
+
+Verified on 2026-11-29 with the npm package `opencode-ai@1.19.6`, using `--help`, `opencode debug config` and `opencode debug paths`, and by reading the JSON event writer in the installed binary. No model run was made: the build environment has no opencode login.
+
+| Flag or setting | Use | How it was verified |
+| --- | --- | --- |
+| `opencode run --format json "<input>"` | headless run, input as the positional message | `opencode run --help` |
+| JSON events `{type, timestamp, sessionID, part}`: `text` (`part.text`), `step_finish` (`part.cost`, `part.tokens.input/output`), `tool_use`, `error` | final message, usage, cost (the spend cap), denied tools | the installed binary's event writer; an `error` event seen in a run without a login |
+| `-m provider/model` | resolved alias | `opencode run --help` |
+| `-s <session id>` | the single repair turn | `opencode run --help` |
+| `OPENCODE_CONFIG=<file>` with `mcp.<name> {type: remote, url, headers}` and `permission` | per-run MCP config; header values use `{env:NAME}` so the token stays out of the file; `<server>_*` denied, then each allowed tool allowed; `edit`, `bash` and `webfetch` denied except for fix and revise | `opencode debug config` shows the resolved file |
+| `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1`, `OPENCODE_DISABLE_CLAUDE_CODE=1` | a target repo's own `opencode.json` cannot add servers or loosen permissions; no update or catalog fetches | names found in the binary |
+| `XDG_DATA_HOME=<run dir>` holding a copy of `opencode/auth.json` | the CLI's own login (`opencode auth login`), per run | `opencode debug paths`, `opencode auth list` |
+| `opencode auth list` ("N credentials") | `health()` | run without a login: "0 credentials" |
+
+Notes:
+- The adapter never passes API keys. The build environment had AWS keys in its environment, and opencode picked Bedrock from them; Basset's runners pass only PATH, HOME and the run's own variables.
+- Egress allows opencode's gateway plus the Anthropic and OpenAI API and login hosts (`MODEL_API_HOSTS`). Whichever provider the login is for, these hosts are not yet confirmed by a sandboxed run.
+
+### `gemini`: Gemini CLI 0.71.1 (status: partial, H1–H11 pending a signed-in run)
+
+Verified on 2026-11-29 with the npm package `@google/gemini-cli@0.71.1`, using `--help`, `gemini mcp list` and headless runs without a login (which print the JSON shape with an auth error), and by reading the bundled source.
+
+| Flag or setting | Use | How it was verified |
+| --- | --- | --- |
+| `gemini -p '' --output-format json`, with the input on stdin | headless run (`-p` is appended to stdin) | `gemini --help`; run without a login |
+| JSON output `{session_id, response, stats, error}` | `response` is the final message; `stats.models.*.tokens` give usage; `stats.tools.byName.*.decisions.reject` gives denied tools | the bundled `JsonFormatter`; run without a login |
+| `--skip-trust` | trust the workdir for this run only (MCP servers are disabled in untrusted folders) | `gemini mcp list` warns that servers are disabled in untrusted folders |
+| `--approval-mode default` (read-only roles) or `yolo` (fix and revise, inside their sandbox) | the most restrictive mode that still runs headless | `gemini --help` |
+| `--allowed-mcp-server-names basset` | ignore any MCP server a workspace `.gemini/settings.json` adds | `gemini --help` |
+| `-m <model>`, `--resume latest` | resolved alias; the single repair turn (the per-run home holds only this run's sessions) | `gemini --help` |
+| `GEMINI_CLI_HOME=<run dir>` with `.gemini/settings.json`: `mcpServers.<name> {httpUrl, headers, trust, includeTools}`, the user's `security.auth`, telemetry off | per-run MCP config limited to the role's tools; header values use `${NAME}` (expanded by the CLI) so the token stays out of the file | `gemini mcp list` reads it; env expansion in the bundled settings loader |
+| a copy of `oauth_creds.json` and `google_accounts.json` | the CLI's own Google login, per run | the bundled source |
+
+Notes:
+- Gemini CLI has no auth status command. `health()` reports signed in when `~/.gemini/oauth_creds.json` exists and the selected auth type is a login, not an API key or Vertex.
+- Gemini reports tokens, not cost, so the spend cap is by timeout only.
+- Egress allows `cloudcode-pa.googleapis.com`, `generativelanguage.googleapis.com` and `oauth2.googleapis.com`. These are not yet confirmed by a sandboxed run.
+
 ## Credentials: CLI logins, not API keys
 
 Harnesses run on their CLI's own login. No API key is passed to a harness.
@@ -68,7 +107,13 @@ Harnesses run on their CLI's own login. No API key is passed to a harness.
 - **codex**
   - Sign in once with `codex login`.
   - Each run gets its own `CODEX_HOME`, which holds the run's MCP config plus a copy of `auth.json` from your `CODEX_HOME` (default `~/.codex`).
-- **`health()`** reports a harness as authenticated only when `claude auth status` or `codex login status` says so. `basset doctor` and `basset harness test` show the same answer.
+- **opencode**
+  - Sign in once with `opencode auth login`.
+  - Each run gets its own `XDG_DATA_HOME` holding a copy of `opencode/auth.json`.
+- **gemini**
+  - Sign in once by running `gemini` and choosing "Login with Google".
+  - Each run gets its own `GEMINI_CLI_HOME` holding a copy of `oauth_creds.json` and the selected auth type.
+- **`health()`** reports a harness as authenticated only when its own login is in place: `claude auth status`, `codex login status`, `opencode auth list`, or gemini's cached Google login. `basset doctor` and `basset harness test` show the same answer.
 
 Sandbox egress allows each CLI's API host plus the hosts its login uses: `console.anthropic.com` for Claude, and `chatgpt.com` and `auth.openai.com` for codex. Those login hosts are not yet confirmed by a sandboxed run. If a sandboxed run fails to sign in, the egress proxy's deny lines (`docker logs basset-egress-<role>-…`) name the host to add in `MODEL_API_HOSTS` (`packages/harness/src/sandbox.ts`).
 
@@ -95,7 +140,7 @@ M6 adds two cases. Both run the real `fix` job with the real fix prompt, on the 
 
 With `--runner docker`, the setup phase runs `bun install` in the fix and verify images, so the runner needs registry access, and the `fix` and `verify` images must be built.
 
-`--report [dir]` writes JSON and markdown with pass rate, cost and wall time per case. `conformance/test` checks the runner and every pass condition without credentials (H8 with a scripted classifier, M4D's blocked report, and H9/H10 with a scripted fixer against the demo app in the CI `browser` job): a scripted agent calls the real MCP server, and a stub CLI that ignores SIGTERM exercises H5. The `conformance` workflow runs the real suite on demand. It needs a self-hosted runner labelled `basset-harness` on which both CLIs are signed in and Docker is available.
+`--report [dir]` writes JSON and markdown with pass rate, cost and wall time per case. `conformance/test` checks the runner and every pass condition without credentials (H8 with a scripted classifier, M4D's blocked report, and H9/H10 with a scripted fixer against the demo app in the CI `browser` job): a scripted agent calls the real MCP server, and a stub CLI that ignores SIGTERM exercises H5. The `conformance` workflow runs the real suite on demand. It needs a self-hosted runner labelled `basset-harness` on which the CLIs (claude, codex, opencode, gemini) are signed in and Docker is available. Until a real run, opencode and gemini are listed as **partial**: all of H1–H11 are pending.
 
 ## `interactive` (debug only)
 

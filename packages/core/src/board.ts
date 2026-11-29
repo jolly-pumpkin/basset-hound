@@ -43,7 +43,8 @@ export const TRANSITIONS: readonly TransitionRule[] = [
 ];
 
 /** Job kinds whose jobs may create tickets ((none) -> new). */
-export const TICKET_CREATORS: readonly string[] = ['classify'];
+// recheck opens a new ticket when a merged fix's bug is still present (design addenda 5 and 11).
+export const TICKET_CREATORS: readonly string[] = ['classify', 'recheck'];
 
 export const REOPENABLE: readonly TicketState[] = ['needs_human', 'wont_fix', 'archived'];
 
@@ -60,6 +61,8 @@ export function actorKind(actor: string): ActorKind | null {
 export interface NewTicket {
   title: string; surface: 'ui' | 'email' | 'sms'; primaryFindingId: string;
   severity?: string | null; routeId?: string | null;
+  /** recheck: the merged ticket whose bug is still present. */
+  regressionOf?: string | null;
 }
 
 export class Board {
@@ -73,22 +76,22 @@ export class Board {
   }
 
   /**
-   * (none) -> new: only a classify job creates tickets (design addendum 11: the actor must be
-   * job:<id> of a job whose kind is classify; M7's recheck widens this when it is built).
+   * (none) -> new: only a classify job creates tickets, and a recheck job opens one linked to a
+   * merged ticket whose bug is still present (design addenda 5 and 11).
    */
   create(t: NewTicket, actor: string, reason = 'confirmed finding with a new fingerprint'): TicketRow {
     const jobId = actorKind(actor) === 'job' ? actor.slice('job:'.length) : null;
     const kind = jobId ? this.#db.repos.jobs.get(jobId)?.kind : undefined;
     if (!TICKET_CREATORS.includes(kind ?? '')) {
-      throw new TransitionError(`Only a classify job creates tickets (actor ${actor}${jobId ? `, job kind ${kind ?? 'unknown'}` : ''})`);
+      throw new TransitionError(`Only a classify or recheck job creates tickets (actor ${actor}${jobId ? `, job kind ${kind ?? 'unknown'}` : ''})`);
     }
     const id = ulid();
     const at = iso();
     this.#db.tx(() => {
-      this.#db.run(`INSERT INTO tickets (id, title, state, severity, surface, route_id, primary_finding_id, created_at, updated_at)
-        VALUES (:id, :title, 'new', :severity, :surface, :route, :finding, :at, :at)`, {
+      this.#db.run(`INSERT INTO tickets (id, title, state, severity, surface, route_id, primary_finding_id, regression_of, created_at, updated_at)
+        VALUES (:id, :title, 'new', :severity, :surface, :route, :finding, :regression, :at, :at)`, {
         id, title: t.title, severity: t.severity ?? null, surface: t.surface, route: t.routeId ?? null,
-        finding: t.primaryFindingId, at,
+        finding: t.primaryFindingId, regression: t.regressionOf ?? null, at,
       });
       this.#event(id, null, 'new', actor, reason, at);
     });

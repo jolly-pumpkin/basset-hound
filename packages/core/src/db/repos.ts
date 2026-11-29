@@ -70,7 +70,7 @@ export interface Repos {
     byTicket(ticketId: string): PrRow[];
     insert(p: { ticketId: string; repo: string; branch: string; number: number | null; url: string | null; state: PrRow['state'];
       changedLines: number | null; baseSha: string | null; headSha: string | null }): string;
-    update(id: string, p: Partial<Pick<PrRow, 'state' | 'number' | 'url' | 'revision_rounds' | 'changed_lines' | 'head_sha' | 'merged_at'>>): void;
+    update(id: string, p: Partial<Pick<PrRow, 'state' | 'number' | 'url' | 'revision_rounds' | 'changed_lines' | 'head_sha' | 'merged_at' | 'merge_sha' | 'rechecked_at'>>): void;
     /** PRs a person still has to look at or that are still being worked on. */
     openCount(): number;
   };

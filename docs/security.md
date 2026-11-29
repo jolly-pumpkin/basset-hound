@@ -60,4 +60,13 @@ What is in place today (M7):
 - **Notifiers.** `notifier-webhook`'s fetch reaches only its URL's host (or `plugins_network`). Header values that are secrets must be `${ENV}` references.
 - **Verification is code only.** The fixer is told only that its work is checked independently, never what is checked. It sees the output of the checks that failed. The optional PR reviewer (`review_pr`) is off by default, and it can only send a PR back, never approve it.
 
+- **Spend caps.** guard, and the worker after every job, pause all work once today's spend (`runs.cost_usd`, local day in `schedule.tz`) reaches `limits.daily_spend_usd`. Only guard keeps running, so it can lift its own pause the next day. A person's pause is never lifted automatically. Per-job caps (`limits.per_job_spend_usd`) go to each harness, natively where it has a flag, and otherwise are enforced from streamed cost where reported.
+- **All four harnesses run on their CLI's own login.** Each run gets a per-run home holding a copy of the login (claude, `CODEX_HOME`, opencode's `XDG_DATA_HOME`, `GEMINI_CLI_HOME`) and its own MCP config.
+  - Role tokens are passed through environment variables, never written into config files.
+  - The runners pass only PATH, HOME and the role's own variables, so API keys in the host environment never reach a harness.
+  - opencode ignores a target repo's own config (`OPENCODE_DISABLE_PROJECT_CONFIG`). Gemini CLI accepts only Basset's MCP server (`--allowed-mcp-server-names`) and only the role's tools (`includeTools`).
+  - Each harness's model and login hosts are the only egress its role containers get (`MODEL_API_HOSTS`).
+- **recheck** reads only the deployed-SHA URL you configure (no credentials), and replays the stored repro script against staging or the PR preview. A bug still present opens a new ticket for a person; nothing is reverted.
+- **Housekeeping** purges evidence past `limits.evidence_retention_days`, and keeps 7 dated `VACUUM INTO` backups of `basset.db` beside it. Like the database, the backups hold no secrets.
+
 Report vulnerabilities as described in `SECURITY.md`.

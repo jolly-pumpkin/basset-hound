@@ -299,6 +299,47 @@ Every result is a `verifications` row, and the fixed table (`verify/table.ts`) i
 
 `verify.diff.test.ts` covers every diff rule. The docker job checks the setup and verify egress.
 
+## Operations (M7)
+
+- **guard** (`jobs/guard.ts`) adds three things:
+  - **Spend cap.** Today's spend is `runs.cost_usd` since local midnight in `schedule.tz`. When it reaches `limits.daily_spend_usd`, all work pauses (`PauseState.spend_day`), it is audited as `guard.spend_pause`, and a notifier `alert` goes out.
+    - The worker runs the same check after every job, so work stops between guard ticks.
+    - Only guard stays claimable under its own spend pause. It lifts the pause on a later local day (addendum 42). A person's pause-all is theirs, and guard never lifts it.
+  - **Stuck tickets** (addendum 43): a ticket in `fixing` or `verifying` with no fix, verify or revise job queued or running. Each is alerted once per state.
+  - **scout.refresh triggers**, as described under "The scout" above.
+- **digest** (`jobs/digest.ts`, `schedule.digest`) posts a daily summary through the notifier:
+  - new tickets;
+  - what waits for people (triage, needs_human, ready PRs);
+  - merges and regressions;
+  - spend;
+  - pauses;
+  - scout fact changes.
+
+  The weekly flaky digest (flaky-labelled findings from 7 days, grouped by fingerprint) is added when none was posted in the last 7 days (addendum 44).
+- **housekeeping** (`jobs/housekeeping.ts`, `schedule.housekeeping`):
+  - It calls `EvidenceStore.purgeOlderThan(now − evidence_retention_days)` and deletes the matching `evidence` rows.
+  - It runs `VACUUM INTO backups/basset-YYYY-MM-DD.db` beside `basset.db`, replacing today's, and keeps the 7 newest.
+- **recheck** (`jobs/recheck.ts`; addenda 5 and 41):
+  - **Detection.** sync records each merge's SHA (`PrStatus.mergeSha`, migration 0005). For merged PRs not yet rechecked, it reads `recheck.deployed_sha_url`, which is OPEN and off while null. That is an absolute URL or a path on `target.base_url`; the same path under `fix.preview_url_template` covers the PR's preview. `json_path` picks the SHA from a JSON body.
+  - **Enqueue.** When the deployed SHA is the merge commit, or descends from it (`git merge-base --is-ancestor` in a cached clone), sync enqueues `recheck:<pr>`.
+  - **The job** replays the ticket's repro there (`runTicketRepro` through `withBaseUrl`).
+    - Still present: it copies the finding onto the recheck run, with the repro output as evidence, and creates a new ticket (`tickets.regression_of`), moving it `new → needs_human`. Recheck jobs may create tickets (`TICKET_CREATORS`). The old ticket stays `merged`.
+    - Gone or unavailable: audited.
+    - Either way, `prs.rechecked_at` is set, so each merged PR is rechecked once.
+  - The demo app serves `/api/version` (`DEMO_GIT_SHA`).
+- **Config reference.** `docs/config-reference.md` is generated from the Zod schema (`bun scripts/config-reference.ts --write`), and `scripts/config-reference.test.ts` fails CI when it is stale (addendum 45).
+- **Nightly end-to-end run** (`.github/workflows/nightly.yml`, `packages/cli/test/e2e.nightly.test.ts`, addendum 46).
+  - **What it runs.** It drives the real CLI in-process against the demo app and Mailpit, with the fixer repo and the GitHub fake behind the real `codehost-github`:
+    1. `basset init`: probe, scout (login and notification facts verified), discovery through `auth-recipe`.
+    2. A compressed day: `run crawl.ui`, `run probe.timing`, `run crawl.notify`, then `tick` to classify.
+    3. Triage with `basset ticket … approve`.
+    4. `tick`: fix, verify fails `no_weakened_tests`, one revise round, verify passes, `in_review`.
+    5. A merge through the fake, `run sync` twice (merge, then deployment detected), and `tick`: recheck opens a linked `needs_human` ticket, because the demo's own source is unchanged.
+    6. It asserts the board and `metrics --json`.
+  - **Stand-ins.** The model roles are stand-ins that drive the real MCP tools.
+  - **Schedule.** Daily at 04:17 UTC, and on demand.
+  - **Locally:** `BASSET_DEMO_URL=… BASSET_MAILPIT_URL=… bun run test:e2e`.
+
 ## Notification hunting (M5)
 
 **Sinks.** `sink-mailpit` (`plugins-oss`) reads Mailpit's REST API. Its endpoints are confirmed against Mailpit v1.33.1, the version CI pins by digest: info, search by recipient, the message, raw source, and delete by search.
@@ -432,3 +473,21 @@ These are decisions on gaps or contradictions between the design docs. The proje
     - It runs on the Basset host only, and the docker runner refuses it.
     - `basset attach <job>` opens the session while the job runs.
 40. **Notifier failures never fail a job.** The core's `notify()` logs and audits `notifier.failed`.
+41. **recheck trigger (OPEN).** `recheck: {deployed_sha_url, json_path}` is what tells Basset a merge is deployed. It is off while the URL is null.
+    - sync reads it for merged PRs, and reads the same path under `fix.preview_url_template` for the PR's preview.
+    - A deployed SHA that is the merge commit, or descends from it, enqueues `recheck:<pr>`.
+    - A bug still present opens a new ticket linked by `tickets.regression_of` (migration 0005), which goes to `needs_human`. `merged` stays terminal (addendum 5), and recheck joins classify as a ticket creator (addendum 11).
+42. **Spend pause.**
+    - guard and the worker pause all work at `limits.daily_spend_usd`, with the day recorded in `PauseState.spend_day`.
+    - guard stays claimable and lifts only its own pause, on a later local day in `schedule.tz`.
+    - A person's `basset pause` replaces it and is never lifted automatically, and `basset resume` clears it.
+    - A cap of 0 turns the check off.
+43. **Stuck tickets.** The design says "alert on stuck tickets" without a threshold. A ticket counts as stuck when it is in `fixing` or `verifying` with no fix, verify or revise job queued or running. It is alerted once per state.
+44. **Weekly flaky digest.** The design names no weekday. It is added to the first daily digest after 7 days without one.
+45. **Config reference.** The file is `docs/config-reference.md`, generated from the schema, and CI fails when it is stale (owner's choice).
+46. **Nightly run.** It runs on a GitHub-hosted runner with model stand-ins, at 04:17 UTC plus manual dispatch (owner's choice). Real-model runs stay on the manual conformance workflow. "Green 5 nights in a row" is measured after merge.
+47. **Owner confirmations.**
+    - Addendum 30 is confirmed by the owner.
+    - Addendum 23's last bullet (verify has no egress) is still open with the owner.
+    - So is keeping `review_pr` (open question 2), which waits for M6 data.
+

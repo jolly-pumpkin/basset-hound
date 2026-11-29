@@ -127,16 +127,17 @@ export async function runProbe(ctx: JobContext, o: ProbeOptions = {}): Promise<P
       for (const [ch, sink, id] of [['email', sinks.email, sinks.emailId], ['sms', sinks.sms, sinks.smsId]] as const) {
         if (!sink || !id) continue;
         const accounts = ctx.config.target.accounts.filter((a) => (ch === 'email' ? a.email : a.phone));
-        const results: { to: string; arrived: boolean; ms: number | null }[] = [];
+        // Recorded by account id, never by address: an address can equal a username loaded from the environment.
+        const results: { account: string; arrived: boolean; ms: number | null }[] = [];
         for (const a of accounts) {
-          const to = addressOf(a, ch);
-          results.push(await testDelivery(ctx, ch, id, sink, to, n.sink_options[id] ?? {}));
+          const r = await testDelivery(ctx, ch, id, sink, addressOf(a, ch), n.sink_options[id] ?? {});
+          results.push({ account: a.id, arrived: r.arrived, ms: r.ms });
         }
         const untested = results.some((r) => r.ms === null && !r.arrived);
         const failed = results.filter((r) => !r.arrived && r.ms !== null);
         add({ name: `sink ${ch} ${id}`, ok: !failed.length, value: { delivery: untested ? 'untested' : 'tested', results },
-          detail: failed.length ? `no test message reached ${failed.map((r) => r.to).join(', ')} within 10 s`
-            : untested ? 'reachable; delivery untested (this sink has no send path)' : `test messages arrived (${results.map((r) => `${r.to} ${r.ms} ms`).join(', ')})`,
+          detail: failed.length ? `no test message reached the sink address of ${failed.map((r) => r.account).join(', ')} within 10 s`
+            : untested ? 'reachable; delivery untested (this sink has no send path)' : `test messages arrived (${results.map((r) => `${r.account} ${r.ms} ms`).join(', ')})`,
           fix: failed.length ? `check that ${id} is running and receives mail for the sink addresses` : undefined });
       }
     } catch (e) {

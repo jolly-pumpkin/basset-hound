@@ -62,6 +62,7 @@ jobs:
   browser:
     name: collectors, probes, discovery, crawl.ui, classify, notifications (demo app + Mailpit)
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     services:
       mailpit:
         # Mailpit v1.33.1, pinned by digest (sink-mailpit's endpoints are confirmed against this version).

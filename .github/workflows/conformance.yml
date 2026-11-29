@@ -1,8 +1,9 @@
 name: conformance
 
 # Harness conformance (technical design: "Harness conformance, H1 to H11 per adapter"). Harnesses
-# run on their CLI's own login (claude auth login, codex login), never on API keys, so this only
-# works on a runner where both CLIs are signed in (a self-hosted runner, label `basset-harness`).
+# run on their CLI's own login (claude auth login, codex login, opencode auth login, gemini's
+# Google login), never on API keys, so this only works on a runner where those CLIs are signed in
+# (a self-hosted runner, label `basset-harness`).
 # On demand only. A harness that is not signed in is reported as blocked, and the job fails.
 
 on:
@@ -31,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        harness: [claude-code, codex]
+        harness: [claude-code, codex, opencode, gemini]
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

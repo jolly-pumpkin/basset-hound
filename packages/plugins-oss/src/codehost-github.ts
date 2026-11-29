@@ -35,7 +35,7 @@ export const APP_TOKEN_PERMISSIONS = { contents: 'write', pull_requests: 'write'
 
 interface GhPull {
   number: number; html_url: string; node_id: string; state: 'open' | 'closed'; draft: boolean; merged: boolean;
-  merged_at: string | null; head: { ref: string; sha: string }; base: { ref: string };
+  merged_at: string | null; merge_commit_sha?: string | null; head: { ref: string; sha: string }; base: { ref: string };
 }
 interface GhReview { user: { login: string } | null; state: string; body: string | null }
 interface GhCheckRun { name: string; status: string; conclusion: string | null }
@@ -177,7 +177,8 @@ export class GithubCodeHost implements CodeHost, CodeHostGit {
         if (!OK_CONCLUSIONS.has(run.conclusion ?? '')) checks = 'failed';
       }
     }
-    return { state: pr.merged ? 'merged' : pr.state, draft: pr.draft, checks, reviews, mergedAt: pr.merged_at };
+    return { state: pr.merged ? 'merged' : pr.state, draft: pr.draft, checks, reviews, mergedAt: pr.merged_at,
+      mergeSha: pr.merged ? pr.merge_commit_sha ?? null : null };
   }
 
   async gitRemote(repo: string): Promise<{ url: string; username: string | null; password: string | null }> {

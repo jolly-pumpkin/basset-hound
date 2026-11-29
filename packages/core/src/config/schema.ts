@@ -164,6 +164,15 @@ const limits = obj({
   evidence_retention_days: z.number().int().positive().default(30),   // OPEN question 11
 }).prefault({});
 
+// OPEN (design addendum 41): what tells Basset a merge is deployed. Off while deployed_sha_url is
+// null. sync reads it (an absolute URL, or a path on target.base_url); the same path under
+// fix.preview_url_template is read for the PR's preview. json_path picks the SHA from a JSON body
+// (dotted), else the body itself is the SHA.
+const recheck = obj({
+  deployed_sha_url: z.string().nullable().default(null),
+  json_path: z.string().default('sha'),
+}).prefault({});
+
 const board = obj({
   tracker: z.string().default('tracker-local'),
   tracker_options: z.record(z.string(), z.unknown()).default({}),
@@ -212,6 +221,7 @@ export const configSchema = obj({
   harness,
   scout,
   review_pr: reviewPr,
+  recheck,
   fix: fix.nullable().default(null),
   schedule,
   concurrency,
