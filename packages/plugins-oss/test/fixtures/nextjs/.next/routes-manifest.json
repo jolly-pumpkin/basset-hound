@@ -1,0 +1,5 @@
+{
+  "version": 3,
+  "staticRoutes": [{ "page": "/", "regex": "^/(?:/)?$" }, { "page": "/legacy", "regex": "^/legacy(?:/)?$" }],
+  "dynamicRoutes": [{ "page": "/blog/[slug]", "regex": "^/blog/([^/]+?)(?:/)?$" }, { "page": "/api/[x]", "regex": "^/api/([^/]+?)(?:/)?$" }]
+}

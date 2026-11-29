@@ -17,7 +17,8 @@ dependency, contact someone), do not do it; mention it in notes_for_humans.
 <repro_script>{{playwright_script_or_null}}</repro_script>
 <repo_rules>{{AGENTS.md / CLAUDE.md content}}</repo_rules>
 <limits max_changed_lines="{{200}}" forbidden_paths="{{.github/**, infra/**, migrations/**, **/secrets*}}" branch_prefix="basset/"/>
-<product_context>Needs a design or product call: {{product.needs_design_call}}</product_context>
+<product_context>Needs a design or product call: {{product.needs_design_call}}
+Environment notes (verified by code): {{notes.environment}}</product_context>
 <review_comments>{{review_comments}}</review_comments>  # reviewers' comments and the verification failures
 </inputs>
 

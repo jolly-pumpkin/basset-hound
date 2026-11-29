@@ -5,7 +5,8 @@ import type { Role } from './types.ts';
 
 export interface ToolDef { name: string; roles: readonly Role[] }
 
-const BROWSER_ROLES: readonly Role[] = ['explore', 'crawl_ui', 'crawl_notify'];
+// The scout uses "the same MCP browser tools as crawlers", and sink.messages for magic links.
+const BROWSER_ROLES: readonly Role[] = ['scout', 'explore', 'crawl_ui', 'crawl_notify'];
 
 export const MCP_TOOLS: readonly ToolDef[] = [
   { name: 'browser.navigate', roles: BROWSER_ROLES },
@@ -15,8 +16,8 @@ export const MCP_TOOLS: readonly ToolDef[] = [
   { name: 'browser.press', roles: BROWSER_ROLES },
   { name: 'browser.snapshot', roles: BROWSER_ROLES },
   { name: 'browser.signals', roles: BROWSER_ROLES },
-  { name: 'evidence.capture', roles: ['crawl_ui', 'crawl_notify'] },   // "crawlers"
-  { name: 'sink.messages', roles: ['crawl_notify'] },
+  { name: 'evidence.capture', roles: ['scout', 'crawl_ui', 'crawl_notify'] },   // "crawlers", and the scout
+  { name: 'sink.messages', roles: ['scout', 'crawl_notify'] },
   { name: 'board.get_ticket', roles: ['classify', 'fix', 'revise'] },
   { name: 'board.candidates', roles: ['classify', 'fix', 'revise'] },
   { name: 'repo.repro', roles: ['fix', 'revise'] },

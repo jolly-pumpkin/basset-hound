@@ -6,17 +6,40 @@ import { pluginsFor } from './browser.ts';
 import type { BassetConfig } from './config/schema.ts';
 import { UserError } from './errors.ts';
 import type { CoreContext } from './jobs/types.ts';
+import type { Db } from './db/index.ts';
+import { Facts, parseFactValue } from './facts.ts';
 
 export type FixerCodeHost = CodeHost & CodeHostGit;
 
-export function fixConfig(config: BassetConfig): NonNullable<BassetConfig['fix']> {
-  if (!config.fix) throw new UserError('fix is not configured in basset.yaml');
-  return config.fix;
+type FixSection = NonNullable<BassetConfig['fix']>;
+/** The fix section with its commands resolved: the config's own, else the repo scout's verified ones. */
+export type EffectiveFix = Omit<FixSection, 'test_cmd' | 'single_test_cmd'> & { test_cmd: string; single_test_cmd: string };
+
+const REPO_FACT = (db: Db, key: string): string | null => {
+  const f = new Facts(db).activeOne('repo_setup', null, key);
+  return f ? (parseFactValue<{ cmd: string }>(f).cmd ?? null) : null;
+};
+
+/**
+ * The fix section. `fix.repo.workdir_setup`, `fix.test_cmd` and `fix.single_test_cmd` win when set;
+ * with scout.repo_scout on, a null one comes from the active repo_setup fact (design addendum 33).
+ */
+export function fixConfig(config: BassetConfig, db?: Db): EffectiveFix {
+  const fix = config.fix;
+  if (!fix) throw new UserError('fix is not configured in basset.yaml');
+  const learned = (key: string) => (config.scout.repo_scout && db ? REPO_FACT(db, key) : null);
+  const test = fix.test_cmd ?? learned('repo:test');
+  const single = fix.single_test_cmd ?? learned('repo:single_test');
+  if (!test || !single) {
+    throw new UserError(`fix.${!test ? 'test_cmd' : 'single_test_cmd'} is not set and the repo scout has no verified command for it (run basset scout --repo)`);
+  }
+  return { ...fix, repo: { ...fix.repo, workdir_setup: fix.repo.workdir_setup ?? learned('repo:install') }, test_cmd: test, single_test_cmd: single };
 }
 
 /** owner/name from fix.repo.url (https://host/owner/name[.git] or git@host:owner/name.git). */
 export function repoName(config: BassetConfig): string {
-  const url = fixConfig(config).repo.url;
+  if (!config.fix) throw new UserError('fix is not configured in basset.yaml');
+  const url = config.fix.repo.url;
   const m = /[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(url);
   if (!m) throw new UserError(`fix.repo.url must name owner/name: ${url}`);
   return m[1]!;

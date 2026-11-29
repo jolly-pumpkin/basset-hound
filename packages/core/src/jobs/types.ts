@@ -26,6 +26,8 @@ export interface CoreContext {
   baseDir?: string;
   /** Runs the target repo's setup and test commands (sandboxed for real jobs). Default: local. */
   commands?: CommandRunner;
+  /** Every secret value the config loaded (redaction: nothing secret reaches facts, notes or logs). */
+  secrets?: string[];
 }
 
 export interface JobContext extends CoreContext {

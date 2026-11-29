@@ -31,6 +31,8 @@ export interface Repos {
       promptHash?: string | null }): string;
     finish(id: string, r: Partial<Pick<RunRow, 'outcome' | 'refusal_code' | 'input_tokens' | 'output_tokens'
       | 'cost_usd' | 'wall_ms' | 'transcript_uri' | 'result_json'>>): void;
+    /** The fact ids a run's {{notes.environment}} slot came from (migration 0004). */
+    setFactIds(id: string, factIds: string[]): void;
   };
   tickets: {
     get(id: string): TicketRow | undefined;
@@ -178,6 +180,9 @@ export function createRepos(db: Db): Repos {
           inTok: r.input_tokens ?? null, outTok: r.output_tokens ?? null, cost: r.cost_usd ?? null,
           wall: r.wall_ms ?? null, transcript: r.transcript_uri ?? null, result: r.result_json ?? null,
         });
+      },
+      setFactIds(id, factIds) {
+        db.run('UPDATE runs SET fact_ids = :f WHERE id = :id', { id, f: factIds.length ? JSON.stringify(factIds) : null });
       },
     },
     tickets: {

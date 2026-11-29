@@ -96,3 +96,16 @@ M6 adds two cases. Both run the real `fix` job with the real fix prompt, on the 
 With `--runner docker`, the setup phase runs `bun install` in the fix and verify images, so the runner needs registry access, and the `fix` and `verify` images must be built.
 
 `--report [dir]` writes JSON and markdown with pass rate, cost and wall time per case. `conformance/test` checks the runner and every pass condition without credentials (H8 with a scripted classifier, M4D's blocked report, and H9/H10 with a scripted fixer against the demo app in the CI `browser` job): a scripted agent calls the real MCP server, and a stub CLI that ignores SIGTERM exercises H5. The `conformance` workflow runs the real suite on demand. It needs a self-hosted runner labelled `basset-harness` on which both CLIs are signed in and Docker is available.
+
+## `interactive` (debug only)
+
+`basset attach <job>` opens a running job's interactive session (design: "Debug and last-resort fallback only").
+- **Setup.** The adapter (`packages/harness/src/interactive.ts`) starts `claude` with the run's MCP config and allowed tools, or `harness.interactive.command` with `inner: custom`, in a detached tmux session named `basset-<job id>`.
+- **Prompt.** It writes the instructions to AGENTS.md / CLAUDE.md / GEMINI.md and the input to `.basset/prompt.md`, then types one line asking the agent to do the task and write its JSON to `.basset/result.json`.
+- **Output.** It waits for that file and validates it like every adapter. One repair happens in the same session.
+- **Capabilities:** prompt only (`schemaFlag: none`), no cost, `attach: true`.
+- **Where it runs.** On the Basset host only, never in a role sandbox, so the docker runner refuses it. To debug a role, set `harness.roles.<role>.harness: interactive` and run with `--runner local`.
+- **Tests.** `packages/harness/test/interactive.test.ts` runs a stub CLI in a real tmux session.
+
+Antigravity stays unbuilt: no headless entry point is confirmed (open question 8).
+

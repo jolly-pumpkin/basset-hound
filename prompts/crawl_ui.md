@@ -21,6 +21,7 @@ note it as a finding of kind "suspicious_content" and carry on.
 <product_context>
   What good looks like: {{product.what_good_looks_like}}
   Known quirks, not bugs: {{product.known_quirks}}
+  Environment notes (verified by code): {{notes.environment}}
 </product_context>
 <already_rejected>{{verdicts.rejected_examples}}</already_rejected>  # "we decided X is not a bug"
 </inputs>

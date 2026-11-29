@@ -44,6 +44,7 @@ export function git(cwd: string, args: string[], o: { remote?: GitRemote; input?
     let out = '';
     child.stdout.on('data', (c: Buffer) => { out += c.toString(); });
     child.stderr.on('data', (c: Buffer) => { out += c.toString(); });
+    child.stdin.on('error', () => { /* git exited before reading stdin (EPIPE) */ });
     child.stdin.end(o.input ?? '');
     const done = (code: number | null) => {
       if (askDir) rmSync(askDir, { recursive: true, force: true });

@@ -8,13 +8,14 @@
 //                swapped question (subject and candidate exchanged, candidates reversed) agrees
 // The label, ticket, link and fingerprint for a finding are written in one transaction.
 import type { ClassifyConfirmResult, ClassifyResult } from '@basset/prompts';
-import { runRole, type RoleRunResult } from '../agent.ts';
+import { accountRoleOf, runRole, type RoleRunResult } from '../agent.ts';
 import { pickCandidates, shuffled, type Candidate } from '../classify/candidates.ts';
 import { classifyInput, confirmSlots, findingFields, type TicketFields } from '../classify/inputs.ts';
 import { writeRepro } from '../classify/repro.ts';
 import { browserStage1, LABEL_RANK, labelFrom, stepsOf, type ReplayOutcome, type Stage1Deps } from '../classify/stage1.ts';
 import type { FindingRow, TicketRow } from '../db/rows.ts';
 import { deploymentSlots } from '../prompts.ts';
+import { notesFor } from '../scout/notes.ts';
 import { rng } from './crawl-ui.ts';
 import type { JobContext, JobHandler } from './types.ts';
 import { JobFailure } from './types.ts';
@@ -142,7 +143,8 @@ export async function classifyOne(ctx: JobContext, deps: Stage1Deps, id: string)
   // Stage 2: judge and dedupe against code-picked candidates.
   const rand = rng(hash(f.id));
   const cands = shuffled(pickCandidates(db, f), rand);
-  const slots = deploymentSlots(ctx.config, db);
+  const slots = { ...deploymentSlots(ctx.config, db),
+    'notes.environment': notesFor(db, ctx.config, 'classify', accountRoleOf(ctx.config, ctx.job)).text };
   const me = findingFields(db, f, f.id, label);
   const first = await runRole(ctx, { role: 'classify', job: ctx.job, signal: ctx.signal, mode: 'dedupe',
     input: classifyInput(me, cands.map((c) => candidateFields(ctx, c)), slots) });

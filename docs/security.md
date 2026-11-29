@@ -2,7 +2,7 @@
 
 Access is enforced by containers, network rules and credentials, never by prompts alone. Assume every agent can be prompt-injected by page content, emails or tickets. An injected agent must still be unable to reach anything outside its role.
 
-What is in place today (M6):
+What is in place today (M7):
 
 - **No secrets in config.** Secrets come from the environment through `${NAME}` references, and literal secrets are refused. The logger masks every loaded secret value and common token patterns before writing.
 - **Production guard.** Basset refuses to start against `production_hosts` unless `allow_production: true` is set.
@@ -49,6 +49,15 @@ What is in place today (M6):
   - The fixer (fix, revise) reaches only Basset's MCP server and its model API.
   - verify's checks (tests, fail_first) run with no egress at all, from fresh clones the fixer never touched.
   - CI's docker job proves the setup and verify egress.
+- **The scout never sees a secret** (design addenda 31 and 32).
+  - It types placeholders (`{{account.password}}`), the core substitutes the real value, and the recorded step keeps the placeholder.
+  - Password fields show `[hidden]` in snapshots, and the scout's snapshot DOM is redacted of every loaded secret.
+  - Facts, verification details and the notes files go through the same redaction filter as the logger, and a write that holds a secret value or a token pattern is refused.
+  - A recipe value must be a placeholder or a path on an allowed host.
+  - Only facts code has verified (login replayed in a fresh context, dismissals replayed, readiness seen, the notify_probe flow re-run), or that a person approved, reach other prompts or the browser.
+  - `auth-recipe` replays a recipe with the account's values inside the core's browser. Agent containers never see a password.
+- **The interactive adapter is debug only.** It runs a harness CLI in tmux on the Basset host, outside any role sandbox, so the docker runner refuses it. Use it only with `--runner local` to debug a job, and `basset attach` to watch it.
+- **Notifiers.** `notifier-webhook`'s fetch reaches only its URL's host (or `plugins_network`). Header values that are secrets must be `${ENV}` references.
 - **Verification is code only.** The fixer is told only that its work is checked independently, never what is checked. It sees the output of the checks that failed. The optional PR reviewer (`review_pr`) is off by default, and it can only send a PR back, never approve it.
 
 Report vulnerabilities as described in `SECURITY.md`.

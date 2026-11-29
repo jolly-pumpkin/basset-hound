@@ -12,7 +12,9 @@ import type { CoreContext } from './jobs/types.ts';
 export interface ClockFire { kind: string; slot: string; created: boolean }
 
 export function cronFor(ctx: CoreContext, kind: string): Cron | null {
-  const expr = (ctx.config.schedule as Record<string, unknown>)[kind];
+  // The weekly scout refresh has its own cron in the scout section (scout.refresh_cron).
+  const expr = kind === 'scout.refresh' ? (ctx.config.scout.enabled ? ctx.config.scout.refresh_cron : null)
+    : (ctx.config.schedule as Record<string, unknown>)[kind];
   if (typeof expr !== 'string' || !expr) return null;
   return new Cron(expr, { timezone: ctx.config.schedule.tz, paused: true });
 }
@@ -57,6 +59,13 @@ export function enqueueDueClockJobs(ctx: CoreContext, registry: JobRegistry, now
       for (const surface of ctx.config.crawl.surfaces.filter((x) => x.runs_per_day > 0)) {
         const res = ctx.queue.enqueue({ kind, subject: surface.id, dedupeKey: `${kind}:${surface.id}:${slotIso}`,
           params: { slot: slotIso }, createdBy: 'scheduler' });
+        fired.push({ kind, slot: slotIso, created: res.created });
+      }
+    } else if (kind === 'scout.refresh') {
+      // One per account role: scout.refresh:<role> (technical design, "Jobs").
+      for (const role of new Set(ctx.config.target.accounts.map((a) => a.role))) {
+        const res = ctx.queue.enqueue({ kind, subject: role, dedupeKey: `${kind}:${role}`, params: { slot: slotIso, reason: 'weekly refresh' },
+          createdBy: 'scheduler' });
         fired.push({ kind, slot: slotIso, created: res.created });
       }
     } else {

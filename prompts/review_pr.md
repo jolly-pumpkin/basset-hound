@@ -19,3 +19,5 @@ can point to in the diff.
 </look_for>
 <do_not_report>Style, naming, formatting, or suggestions for further work.</do_not_report>
 <output>Final message: one JSON object matching the schema. Nothing else.</output>
+
+<product_context>Environment notes (verified by code): {{notes.environment}}</product_context>

@@ -211,3 +211,29 @@ export async function startMcpServer(opts: McpOptions & { host?: string; port?: 
     close: () => new Promise<void>((resolve) => { http.closeAllConnections(); http.close(() => resolve()); }),
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Probe (the scout's capability probe, technical design "Onboarding scout"): connects to a running
+// server as a client with a role token and reports, per tool, whether it responds to that role
+// (anything but `forbidden`) or is refused. No backend is needed: calls carry no valid arguments.
+
+export interface McpProbe { listed: string[]; responds: string[]; forbidden: string[] }
+
+export async function probeMcpServer(url: string, headers: Record<string, string>): Promise<McpProbe> {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+  const c = new Client({ name: 'basset-probe', version: '1' });
+  await c.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } }));
+  try {
+    const listed = (await c.listTools()).tools.map((t) => t.name);
+    const responds: string[] = []; const forbidden: string[] = [];
+    for (const t of MCP_TOOLS) {
+      const r = await c.callTool({ name: wireToolName(t.name), arguments: { __probe: true } });
+      const text = ((r.content as { text?: string }[] | undefined)?.[0]?.text) ?? '';
+      (r.isError && /^forbidden/i.test(text) ? forbidden : responds).push(t.name);
+    }
+    return { listed, responds, forbidden };
+  } finally {
+    await c.close();
+  }
+}

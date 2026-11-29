@@ -15,6 +15,8 @@ const run = promisify(execFile);
 
 /** Which image each role runs in (docker/<image>.Dockerfile). */
 export const ROLE_IMAGE: Record<Role, string> = {
+  // The scout browses like a crawler; the repo scout (scout.repo) asks for the fix image instead.
+  scout: 'crawl',
   explore: 'crawl', crawl_ui: 'crawl', crawl_notify: 'crawl',
   classify: 'classify',
   fix: 'fix', revise: 'fix',
@@ -56,7 +58,7 @@ export function egressFor(role: Role | CommandSandbox, opts: { harness: string; 
   const model = MODEL_API_HOSTS[opts.harness] ?? [];
   const mcp = opts.mcpHost ? [opts.mcpHost] : [];
   switch (role) {
-    case 'explore': case 'crawl_ui': case 'crawl_notify': case 'classify': case 'review_pr':
+    case 'scout': case 'explore': case 'crawl_ui': case 'crawl_notify': case 'classify': case 'review_pr':
     case 'fix': case 'revise':
       return { hosts: [...mcp, ...model] };
     case 'setup':

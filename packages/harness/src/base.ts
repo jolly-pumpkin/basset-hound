@@ -185,7 +185,7 @@ export abstract class BaseAdapter implements HarnessAdapter {
     };
     const onAbort = () => { aborted = true; terminate(); };
 
-    proc = this.runner.spawn({ ...inv, role: spec.role }, (stream, line) => {
+    proc = this.runner.spawn({ ...inv, role: spec.role, ...(spec.sandboxImage ? { image: spec.sandboxImage } : {}) }, (stream, line) => {
       writeEvent(transcript, { stream, line });
       if (stream === 'stderr') { stderr.push(line); if (stderr.length > 50) stderr.shift(); return; }
       stdout.push(line);

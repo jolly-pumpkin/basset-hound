@@ -1,5 +1,5 @@
 import { LocalCommandRunner, SandboxCommandRunner } from './commands.ts';
-import { DockerSandbox, defaultHarnesses, egressFor, LocalRunner, type HarnessRegistry, type ProcessRunner } from '@basset/harness';
+import { DockerSandbox, defaultHarnesses, InteractiveAdapter, egressFor, LocalRunner, type HarnessRegistry, type ProcessRunner } from '@basset/harness';
 import type { Role } from '@basset/plugin-api';
 import { join } from 'node:path';
 import { dataDir } from './agent.ts';
@@ -53,6 +53,16 @@ export * from './commands.ts';
 export * from './git.ts';
 export * from './jobs/fix.ts';
 export * from './jobs/revise.ts';
+export * from './facts.ts';
+export * from './scout/notes.ts';
+export * from './scout/placeholders.ts';
+export * from './scout/recipe.ts';
+export * from './scout/probe.ts';
+export * from './scout/run.ts';
+export * from './scout/repo.ts';
+export * from './notifier.ts';
+export * from './scout/triggers.ts';
+export * from './jobs/scout-refresh.ts';
 export * from './jobs/verify.ts';
 export * from './verify/checks.ts';
 export * from './verify/diff.ts';
@@ -102,6 +112,9 @@ export function harnessesFor(config: BassetConfig, mcp: McpHub, runner: 'docker'
   const real = defaultHarnesses({ transcriptDir, runner: runnerFor('claude-code') });
   reg.register(real.get('claude-code'));
   reg.register(defaultHarnesses({ transcriptDir, runner: runnerFor('codex') }).get('codex'));
+  // Debug only: runs on the host in tmux, and refuses the docker runner.
+  reg.register(new InteractiveAdapter({ transcriptDir, runner: runner === 'docker' ? runnerFor('interactive') : local,
+    inner: config.harness.interactive.inner, command: config.harness.interactive.command ?? undefined }));
   return reg;
 }
 
@@ -123,5 +136,6 @@ export function createContext(config: BassetConfig, opts: ContextOptions = {}): 
     commands: runner === 'docker' ? new SandboxCommandRunner(config) : new LocalCommandRunner(),
     log: opts.log ?? createLogger({ secrets: opts.secrets, base: { deployment: config.name } }),
     clock: opts.clock ?? systemClock,
+    secrets: opts.secrets ?? [],
   };
 }

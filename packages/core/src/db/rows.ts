@@ -16,6 +16,7 @@ export interface RunRow {
   outcome: 'done' | 'nothing_found' | 'refused' | 'failed' | 'timeout' | null;
   refusal_code: string | null; input_tokens: number | null; output_tokens: number | null;
   cost_usd: number | null; wall_ms: number | null; transcript_uri: string | null; result_json: string | null;
+  fact_ids: string | null;
 }
 
 export interface TicketRow {

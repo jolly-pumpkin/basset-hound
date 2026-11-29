@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { JobSpec } from '@basset/plugin-api';
 import { applyBioFix } from '@basset/conformance/fixer-repo';
-import { CODE_CHECKS, LocalCommandRunner, runChecks, codeHostFor, type CheckResult } from '../src/index.ts';
+import { CODE_CHECKS, LocalCommandRunner, runChecks, codeHostFor, fixConfig, type CheckResult } from '../src/index.ts';
 import { bench, branchFor, done, drain, fixResult, gitIn, goodFixer, prOf, readyTicket, ticketOf, type Bench } from './m6-helpers.ts';
 
 const T = 120_000;
@@ -144,7 +144,7 @@ test('signed out cannot read', async () => { signInAs(undefined); expect((await 
     const pr = prOf(b.ctx, id)!;
     const host = await codeHostFor(b.ctx);
     const env = (status: 'present' | 'gone', root: string) => ({
-      config: b.ctx.config, fix: b.ctx.config.fix!, commands: new LocalCommandRunner(), remote: { url: b.repo.origin, username: null, password: null },
+      config: b.ctx.config, fix: fixConfig(b.ctx.config, b.ctx.db), commands: new LocalCommandRunner(), remote: { url: b.repo.origin, username: null, password: null },
       host, repo: pr.repo, prNumber: pr.number!, baseSha: pr.base_sha!, headSha: pr.head_sha!, workRoot: join(b.repo.root, root),
       signal: new AbortController().signal, ciPollMs: 10,
       repro: async (url: string) => { expect(url).toBe(`https://pr-${pr.number}.preview.example.test`); return { status, output: '' }; },

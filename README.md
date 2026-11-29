@@ -45,13 +45,13 @@ Common commands: `basset map list`, `basset prompts render <role>`, `basset harn
 | `packages/plugin-api` | Types and interfaces; the only package plugins import |
 | `packages/core` | Config, SQLite store, queue, scheduler, board (ticket state machine), jobs |
 | `packages/cli` | The `basset` binary |
-| `packages/harness` | Harness adapters (claude-code, codex, FakeHarness), shared base behavior, Docker sandboxes |
+| `packages/harness` | Harness adapters (claude-code, codex, interactive for debugging, FakeHarness), shared base behavior, Docker sandboxes |
 | `packages/mcp-server` | Basset's MCP server: role tokens, every tool call audited |
 | `packages/browser` | Playwright contexts, allowlist/denylist guard, signal collectors, timing probes |
-| `packages/plugins-oss` | evidence-local, auth-form-login, tracker-github and sink-mailpit so far |
+| `packages/plugins-oss` | evidence-local, auth-form-login, auth-recipe, tracker-github, codehost-github, sink-mailpit, notifier-console, notifier-webhook, routes-openapi, routes-nextjs |
 | `packages/review-ui` | The review UI (`basset ui`): Gate 1 with evidence inline, Hono on 127.0.0.1 |
 | `packages/notify` | Message parsing and the deterministic notification checks |
-| `prompts/` | Role prompts and result schemas, copied from the prompt templates doc |
+| `prompts/` | Role prompts (the scout among them) and result schemas, copied from the prompt templates doc |
 | `conformance/` | Harness conformance cases H1 to H8, H11 and M4D (three days on the demo app) |
 | `docker/` | Per-role sandbox images and the egress proxy |
 | `fixtures/demo-app` | Next.js app with planted bugs, decoys and a product-call ticket (`expected.yaml`) |

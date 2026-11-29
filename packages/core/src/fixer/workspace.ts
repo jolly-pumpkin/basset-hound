@@ -7,6 +7,7 @@ import { ToolRefusal } from '@basset/mcp-server';
 import { dataDir } from '../agent.ts';
 import { esc, findingFields } from '../classify/inputs.ts';
 import { LocalCommandRunner } from '../commands.ts';
+import { fixConfig } from '../codehost.ts';
 import type { BassetConfig } from '../config/schema.ts';
 import type { TicketRow } from '../db/rows.ts';
 import { changes, cloneAt, git, showFile, type FileChange, type GitRemote } from '../git.ts';
@@ -36,7 +37,7 @@ export interface Checkout { dir: string; baseSha: string; repoRules: string }
  * harness's files out of git, sets a commit identity for the agent, and runs the setup phase.
  */
 export async function checkout(ctx: JobContext, remote: GitRemote, dir: string, ref: string, branch: string | null = null): Promise<Checkout> {
-  const fix = ctx.config.fix!;
+  const fix = fixConfig(ctx.config, ctx.db);
   const baseSha = await cloneAt(remote, dir, ref);
   if (branch) await git(dir, ['checkout', '--quiet', '-B', branch, baseSha]);
   const rules = HARNESS_FILES.filter((f) => f !== 'GEMINI.md').map((f) => existsSync(join(dir, f)) ? readFileSync(join(dir, f), 'utf8').trim() : '')
@@ -65,7 +66,7 @@ export function ticketJson(ctx: JobContext, t: TicketRow): string {
 
 /** Slots of prompts/fix.md (revise adds review_comments), named exactly as the template names them. */
 export function fixSlots(ctx: JobContext, t: TicketRow, repoRules: string): Record<string, string> {
-  const fix = ctx.config.fix!;
+  const fix = fixConfig(ctx.config, ctx.db);
   const script = t.repro_script_uri && existsSync(t.repro_script_uri) ? readFileSync(t.repro_script_uri, 'utf8') : null;
   return {
     ticket_json: ticketJson(ctx, t),
@@ -103,7 +104,7 @@ export interface WorkInspection {
  */
 export async function inspectWork(ctx: JobContext, dir: string, o: { baseSha: string; branch: string | null; ticketId: string;
   mustContain?: string }): Promise<WorkInspection> {
-  const fix = ctx.config.fix!;
+  const fix = fixConfig(ctx.config, ctx.db);
   const empty = (code: NonNullable<WorkInspection['problem']>['code'], detail: string, branch = o.branch ?? '', headSha = o.baseSha): WorkInspection =>
     ({ branch, headSha, changes: [], scope: { passed: true, detail: '', changedLines: 0, code: null }, problem: { code, detail } });
   const branch = o.branch;

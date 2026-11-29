@@ -3,14 +3,14 @@
 import { userInfo } from 'node:os';
 import { Command, CommanderError } from 'commander';
 import {
-  assertSafeTarget, BassetError, configJsonSchema, createContext, CRAWL_MODES, defaultRegistry, deploymentSlots, discover, doctor, formatMetrics,
-  metrics, parseSince, pluginsFor,
+  assertSafeTarget, authRef, BassetError, configJsonSchema, createContext, CRAWL_MODES, defaultRegistry, deploymentSlots, discover, doctor, formatMetrics,
+  metrics, parseSince, pluginsFor, runProbe, runScout, runRepoScout, notesFor, importNotes, writeNotes, type ScoutSummary, type JobContext,
   JobFailedError, loadConfig, PausedError, renderPrompt, startDaemon, tick, UserError, WorkerPool,
   type CoreContext, type JobRow, type JobRegistry, type LoadedConfig,
 } from '@basset/core';
 import { ALL_CASES, reportMarkdown, runSuite, writeReport } from '@basset/conformance';
 import { readTemplate, readModeBlocks, slotsIn, type PromptRole } from '@basset/prompts';
-import { reviewMap, terminalPrompt } from './review.ts';
+import { reviewFacts, reviewMap, terminalPrompt } from './review.ts';
 import { triage } from './triage.ts';
 
 export interface Io {
@@ -86,24 +86,83 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     }
   };
 
+  /** A job row the CLI runs by hand (init, scout), as a JobContext. */
+  const cliJob = (ctx: CoreContext, kind: string, subject: string | null = null) => {
+    const { job } = ctx.queue.enqueue({ kind, subject, dedupeKey: `cli:${kind}:${subject ?? ''}:${Date.now()}:${Math.random()}`, createdBy: `cli:${g().as ?? osUser()}`, maxAttempts: 1 });
+    ctx.db.run(`UPDATE jobs SET state = 'running', lease_owner = 'cli' WHERE id = :id`, { id: job.id });
+    const jc: JobContext = { ...ctx, job, params: {}, actor: `job:${job.id}`, signal: new AbortController().signal };
+    const finish = (err?: Error) => ctx.db.run(`UPDATE jobs SET state = :s, lease_owner = NULL, finished_at = :at, error = :e WHERE id = :id`,
+      { id: job.id, s: err ? 'failed' : 'done', at: new Date().toISOString(), e: err?.message ?? null });
+    return { jc, finish };
+  };
+
+  /** Probe, then the scout per account role (and the repo scout when enabled). Returns printable lines. */
+  const scoutAll = async (ctx: CoreContext, o: { roles: string[]; probeOnly?: boolean; repo?: boolean; reason: string; sandbox: boolean }) => {
+    const lines: string[] = [];
+    const { jc, finish } = cliJob(ctx, 'scout.refresh', o.roles.length === 1 ? o.roles[0]! : null);
+    try {
+      const probe = await runProbe(jc, { sandbox: o.sandbox });
+      for (const c of probe.checks) lines.push(`probe    ${c.ok ? 'ok  ' : 'FAIL'} ${c.name}: ${c.detail}${c.ok || !c.fix ? '' : `\n         fix: ${c.fix}`}`);
+      if (probe.failed.length) {
+        finish(new Error('capability probe failed'));
+        throw new UserError(`the capability probe failed; nothing later runs on a broken setup:\n${lines.join('\n')}`);
+      }
+      const summaries: ScoutSummary[] = [];
+      if (!o.probeOnly) {
+        for (const role of o.roles) {
+          const s = await runScout(jc, role, { reason: o.reason });
+          summaries.push(s);
+          lines.push(`scout    ${role}: ${s.outcome}${s.refusal ? ` (${s.refusal})` : ''}; ${s.proposed} proposed, ${s.activated.length} verified and active, ${s.unverified.length} waiting for review, ${s.rejected.length} rejected${s.loginActive ? '' : '; NO verified login'}`);
+          for (const u of s.unverified) lines.push(`         unverified ${u.kind} ${u.key}: ${u.detail}`);
+          for (const r of s.rejected) lines.push(`         rejected ${r.what}: ${r.reason}`);
+        }
+        if (o.repo && ctx.config.scout.repo_scout && ctx.config.fix) {
+          const r = await runRepoScout(jc, { reason: o.reason });
+          lines.push(`repo     ${r.outcome}; ${r.activated.length} command(s) verified, ${r.unverified.length} not verified, ${r.rejected.length} rejected`);
+          for (const u of r.unverified) lines.push(`         unverified ${u.key}: ${u.detail}`);
+        }
+      }
+      finish();
+      return { lines, probe, summaries };
+    } catch (e) {
+      if (!(e instanceof UserError)) finish(e as Error);
+      throw e;
+    }
+  };
+
   program.command('init')
-    .description('Validate config, create basset.db, run migrations, check plugins, run discovery, print next steps')
+    .description('Validate config, create basset.db, run migrations, check plugins, run the scout (capability probe, then one scout run per account role), run discovery, then open the combined review')
     .option('--no-explore', 'skip the breadth-first crawl and explore calls (seeds, sitemap and route sources only)')
-    .option('--runner <r>', 'where the explore role runs: docker (default) or local', 'docker')
-    .action((opts: { explore: boolean; runner: string }) => {
+    .option('--no-scout', 'skip the scout (only when target.auth is configured; no notes slot is filled)')
+    .option('--no-review', 'do not open the combined review at the end')
+    .option('--runner <r>', 'where agent roles run: docker (default) or local', 'docker')
+    .action((opts: { explore: boolean; scout: boolean; review: boolean; runner: string }) => {
       if (opts.runner !== 'docker' && opts.runner !== 'local') throw new UserError('--runner must be docker or local');
       return withContext(async (ctx, loaded) => {
         assertSafeTarget(ctx.config);
         const versions = ctx.db.appliedVersions();
         const plugins = await pluginsFor(ctx);
         const checks: { name: string; ok: boolean; detail: string }[] = [];
-        for (const [kind, ref] of [['auth', ctx.config.target.auth], ['evidence', ctx.config.evidence]] as const) {
+        for (const [kind, ref] of [['auth', authRef(ctx.config)], ['evidence', ctx.config.evidence], ['notifier', ctx.config.notifier]] as const) {
           try { await plugins.create(kind, ref.plugin, ref.options); checks.push({ name: `${kind} ${ref.plugin}`, ok: true, detail: 'ok' }); } catch (e) {
             checks.push({ name: `${kind} ${ref.plugin}`, ok: false, detail: (e as Error).message });
           }
         }
         const failed = checks.filter((c) => !c.ok);
         if (failed.length) throw new UserError(`plugin checks failed: ${failed.map((c) => `${c.name}: ${c.detail}`).join('; ')}`);
+        const scoutLines: string[] = [];
+        if (opts.scout && ctx.config.scout.enabled) {
+          const roles = [...new Set(ctx.config.target.accounts.map((a) => a.role))];
+          const s = await scoutAll(ctx, { roles, reason: 'init', repo: true, sandbox: opts.runner === 'docker' });
+          scoutLines.push(...s.lines);
+          const lost = s.summaries.filter((x) => !x.loginActive).map((x) => x.role);
+          if (lost.length) {
+            throw new UserError(`the scout could not verify how ${lost.join(', ')} sign(s) in, and target.auth is not configured:\n${scoutLines.join('\n')}\n`
+              + 'Review its proposals with `basset notes review`, or configure target.auth (e.g. auth-form-login), then run basset init again.');
+          }
+        } else if (!ctx.config.target.auth) {
+          throw new UserError('--no-scout needs target.auth: without the scout there is no verified login recipe for auth-recipe to replay');
+        }
         const { job } = ctx.queue.enqueue({ kind: 'map.explore', dedupeKey: `init:${Date.now()}`, createdBy: `cli:${g().as ?? osUser()}`, maxAttempts: 1 });
         ctx.db.run(`UPDATE jobs SET state = 'running', lease_owner = 'cli:init' WHERE id = :id`, { id: job.id });
         let r;
@@ -115,21 +174,66 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
           throw e;
         }
         const routes = ctx.db.repos.routes.list();
-        emit({ config: loaded.path, db: ctx.db.path, migrations: versions, plugins: checks, discovery: r, routes: routes.length }, () => [
+        emit({ config: loaded.path, db: ctx.db.path, migrations: versions, plugins: checks, scout: scoutLines, discovery: r, routes: routes.length }, () => [
           `config   ${loaded.path} (valid)`,
           `database ${ctx.db.path} (migrations ${versions.join(', ')})`,
           ...checks.map((c) => `plugin   ${c.name}: ${c.detail}`),
+          ...scoutLines,
           ...r.notes.map((n) => `discovery ${n}`),
           `routes   ${routes.length} (${r.added} added, ${r.updated} updated; ${r.explored} page(s) explored, ${r.pages} visited)`,
           `denylist ${r.proposedDenylist} proposed control(s) waiting for review`,
           '',
           'Next steps:',
-          '  basset map review          confirm routes, proposed denylist entries and candidate tasks',
+          '  basset map review          confirm routes, proposed denylist entries, candidate tasks and the scout\'s facts',
           '  basset run crawl.ui --wait run one UI crawl',
           '  basset daemon              run the scheduler and workers',
         ].join('\n'));
+        // basset init ends with one combined review (technical design, "Human review").
+        if (opts.review && !g().json && (deps.prompt || process.stdin.isTTY)) {
+          const ask = deps.prompt ?? terminalPrompt(io);
+          const rv = await reviewMap(ctx, ask, io, { actor: human() });
+          io.out(`reviewed ${rv.routes} route(s); ${rv.activated} denylist entr${rv.activated === 1 ? 'y' : 'ies'} activated, ${rv.rejected} rejected${rv.facts ? `; facts: ${rv.facts.approved} approved, ${rv.facts.rejected} rejected, ${rv.facts.edited} edited` : ''}`);
+        }
       }, { runner: opts.runner });
     });
+
+  program.command('scout')
+    .description('Re-run the capability probe and, unless --probe-only, the scout for one or all account roles; new facts are proposed until verified')
+    .option('--role <r>', 'one account role (default: every role in target.accounts)')
+    .option('--probe-only', 'only the capability probe')
+    .option('--repo', 'also run the repo scout (needs scout.repo_scout and fix)')
+    .option('--runner <r>', 'where agent roles run: docker (default) or local', 'docker')
+    .action((opts: { role?: string; probeOnly?: boolean; repo?: boolean; runner: string }) => withContext(async (ctx) => {
+      assertSafeTarget(ctx.config);
+      const all = [...new Set(ctx.config.target.accounts.map((a) => a.role))];
+      if (opts.role && !all.includes(opts.role)) throw new UserError(`no test account has role ${opts.role} (roles: ${all.join(', ')})`);
+      const s = await scoutAll(ctx, { roles: opts.role ? [opts.role] : all, probeOnly: opts.probeOnly, repo: opts.repo, reason: 'manual', sandbox: opts.runner === 'docker' });
+      emit({ probe: s.probe, scout: s.summaries }, () => s.lines.join('\n'));
+    }, { runner: opts.runner as 'docker' | 'local' }));
+
+  const notes = program.command('notes').description('The scout\'s notes (.basset/notes/) and facts');
+  notes.command('show')
+    .description('Print the rendered notes for an account role, as each role prompt receives them')
+    .option('--role <r>', 'account role (default: the first account\'s)')
+    .action((opts: { role?: string }) => withContext((ctx) => {
+      const role = opts.role ?? ctx.config.target.accounts[0]?.role ?? null;
+      const out = (['crawl_ui', 'crawl_notify', 'classify', 'fix'] as const).map((r) => ({ prompt_role: r, ...notesFor(ctx.db, ctx.config, r, role) }));
+      emit({ account_role: role, notes: out }, () => out.map((o) => `## ${o.prompt_role} (account role ${role})\n${o.text}`).join('\n\n'));
+    }));
+  notes.command('review')
+    .description('Review the scout\'s facts: activate (approve) or reject proposed ones, edit or reject active ones')
+    .option('--role <r>', 'only this account role (and facts for all roles)')
+    .action((opts: { role?: string }) => withContext(async (ctx) => {
+      const r = await reviewFacts(ctx, deps.prompt ?? terminalPrompt(io), io, { actor: human(), role: opts.role });
+      emit(r, () => `facts: ${r.approved} approved, ${r.rejected} rejected, ${r.edited} edited, ${r.kept} kept`);
+    }));
+  notes.command('import')
+    .description('Read people\'s prose edits back from .basset/notes/ (prose only; facts change through notes review)')
+    .action(() => withContext((ctx, loaded) => {
+      const changed = importNotes(ctx.db, ctx.config, loaded.dir, loaded.secrets, human());
+      writeNotes(ctx.db, ctx.config, loaded.dir, loaded.secrets);
+      emit({ imported: changed }, () => changed.length ? `imported prose from ${changed.join(', ')}` : 'no prose changes');
+    }));
 
   const map = program.command('map').description('The site map: routes, candidate tasks, denylist proposals');
   map.command('list')
@@ -140,12 +244,13 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
       emit(rows, () => table(rows as never, ['path_template', 'status', 'source', 'title', 'last_visited_at', 'tasks']));
     }));
   map.command('review')
-    .description('Interactive review of routes, proposed denylist entries and candidate tasks; marks reviewed_at')
+    .description('Interactive review of routes, proposed denylist entries, candidate tasks, and the scout\'s facts and notes; approving activates proposed facts and marks reviewed_at')
     .option('--all', 'also show routes reviewed before')
     .action((opts: { all?: boolean }) => withContext(async (ctx) => {
       const ask = deps.prompt ?? terminalPrompt(io);
       const r = await reviewMap(ctx, ask, io, { all: opts.all, actor: human() });
-      emit(r, () => `reviewed ${r.routes} route(s); ${r.activated} denylist entr${r.activated === 1 ? 'y' : 'ies'} activated, ${r.rejected} rejected`);
+      emit(r, () => `reviewed ${r.routes} route(s); ${r.activated} denylist entr${r.activated === 1 ? 'y' : 'ies'} activated, ${r.rejected} rejected${
+        r.facts ? `; facts: ${r.facts.approved} approved, ${r.facts.rejected} rejected, ${r.facts.edited} edited` : ''}`);
     }));
 
   const config = program.command('config').description('Config utilities');
@@ -241,6 +346,20 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
       }
       io.out(JSON.stringify(data, null, 2));
     }));
+
+  program.command('attach <job>')
+    .description('Debug only: open the interactive session of a running job, when its adapter supports it (the interactive harness, in tmux)')
+    .action((id: string) => withContext(async (ctx) => {
+      const job = ctx.db.repos.jobs.get(id);
+      if (!job) throw new UserError(`no job ${id}`);
+      if (job.state !== 'running') throw new UserError(`job ${id} is ${job.state}; attach works only while a job is running`);
+      const run = ctx.db.repos.runs.byJob(id).filter((r) => r.harness).at(-1);
+      if (!run?.harness) throw new UserError(`job ${id} has no harness run yet`);
+      const adapter = ctx.harnesses.get(run.harness);
+      if (!adapter.attach) throw new UserError(`the ${run.harness} adapter cannot attach (only the interactive adapter can; set harness.roles.<role>.harness: interactive for a debug run)`);
+      ctx.db.repos.audit.insert({ actor: human(), action: 'harness.attach', subject: id, detail: { harness: run.harness } });
+      await adapter.attach(id);
+    }, { runner: 'local' }));
 
   program.command('tickets')
     .description('List tickets')

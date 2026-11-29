@@ -1,0 +1,12 @@
+{
+  "/page": "app/page.js",
+  "/(marketing)/pricing/page": "app/(marketing)/pricing/page.js",
+  "/settings/page": "app/settings/page.js",
+  "/settings/[section]/page": "app/settings/[section]/page.js",
+  "/reset/[token]/page": "app/reset/[token]/page.js",
+  "/docs/[[...slug]]/page": "app/docs/[[...slug]]/page.js",
+  "/@modal/(.)photo/[id]/page": "app/@modal/(.)photo/[id]/page.js",
+  "/api/login/route": "app/api/login/route.js",
+  "/logout/route": "app/logout/route.js",
+  "/_not-found/page": "app/_not-found/page.js"
+}

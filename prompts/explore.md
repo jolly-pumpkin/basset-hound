@@ -33,3 +33,5 @@ Refuse with code AUTH_WALL if the page is a login, CAPTCHA or SSO screen.
 </stop_rules>
 
 <output>Final message: one JSON object matching the schema. Nothing else.</output>
+
+<product_context>Environment notes (verified by code): {{notes.environment}}</product_context>

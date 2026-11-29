@@ -13,6 +13,9 @@ import * as explore from './explore.schema.ts';
 import * as fix from './fix.schema.ts';
 import * as reviewPr from './review_pr.schema.ts';
 import * as revise from './revise.schema.ts';
+import * as scout from './scout.schema.ts';
+import * as scoutRepo from './scout.repo.schema.ts';
+import * as scoutTools from './scout.tools.schema.ts';
 
 export { envelope, SEVERITY } from './envelope.schema.ts';
 export type { CrawlUiFinding, CrawlUiResult } from './crawl_ui.schema.ts';
@@ -22,23 +25,27 @@ export type { CrawlNotifyResult } from './crawl_notify.schema.ts';
 export type { ExploreResult } from './explore.schema.ts';
 export type { FixResult } from './fix.schema.ts';
 export type { ReviewPrResult } from './review_pr.schema.ts';
+export type { ScoutResult } from './scout.schema.ts';
+export type { ScoutRepoResult } from './scout.repo.schema.ts';
+export type { ScoutToolsResult } from './scout.tools.schema.ts';
+export { RECIPE_ACTIONS as SCOUT_RECIPE_ACTIONS } from './scout.schema.ts';
 export { FINDING_KINDS as CRAWL_UI_FINDING_KINDS, MODES as CRAWL_UI_MODES } from './crawl_ui.schema.ts';
 
-export const PROMPT_ROLES = ['explore', 'crawl_ui', 'crawl_notify', 'classify', 'fix', 'revise', 'review_pr'] as const;
+export const PROMPT_ROLES = ['scout', 'explore', 'crawl_ui', 'crawl_notify', 'classify', 'fix', 'revise', 'review_pr'] as const;
 export type PromptRole = (typeof PROMPT_ROLES)[number];
 
 /**
  * Sub-templates: extra prompts a role runs besides its main one. `classify.confirm` is the
  * finding judge, run as a classify-role call (design addendum 8).
  */
-export const SUB_TEMPLATES = { 'classify.confirm': 'classify' } as const satisfies Record<string, PromptRole>;
+export const SUB_TEMPLATES = { 'classify.confirm': 'classify', 'scout.repo': 'scout', 'scout.tools': 'scout' } as const satisfies Record<string, PromptRole>;
 export type SubTemplate = keyof typeof SUB_TEMPLATES;
 export type PromptTemplate = PromptRole | SubTemplate;
 export const PROMPT_TEMPLATES: readonly PromptTemplate[] = [...PROMPT_ROLES, ...(Object.keys(SUB_TEMPLATES) as SubTemplate[])];
 
 const MODULES = {
   explore, crawl_ui: crawlUi, crawl_notify: crawlNotify, classify, fix, revise, review_pr: reviewPr,
-  'classify.confirm': classifyConfirm,
+  'classify.confirm': classifyConfirm, scout, 'scout.repo': scoutRepo, 'scout.tools': scoutTools,
 } as const;
 
 export function isPromptTemplate(t: string): t is PromptTemplate {

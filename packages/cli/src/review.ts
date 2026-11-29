@@ -1,6 +1,6 @@
 // basset map review: walk routes not yet reviewed, proposed denylist entries and candidate tasks.
 import { createInterface } from 'node:readline/promises';
-import type { CoreContext, RouteStatus } from '@basset/core';
+import { describeFact, Facts, syncRecipes, writeNotes, type CoreContext, type RouteStatus } from '@basset/core';
 
 export interface ReviewIo { out(s: string): void; err(s: string): void }
 
@@ -19,8 +19,8 @@ const ROUTE_CHOICES: Record<string, RouteStatus | 'skip' | 'quit'> = {
 };
 
 export async function reviewMap(ctx: CoreContext, ask: (q: string) => Promise<string>, io: ReviewIo,
-  opts: { all?: boolean; actor: string }): Promise<{ routes: number; activated: number; rejected: number }> {
-  const out = { routes: 0, activated: 0, rejected: 0 };
+  opts: { all?: boolean; actor: string }): Promise<{ routes: number; activated: number; rejected: number; facts: Awaited<ReturnType<typeof reviewFacts>> | null }> {
+  const out = { routes: 0, activated: 0, rejected: 0, facts: null as Awaited<ReturnType<typeof reviewFacts>> | null };
   const routes = ctx.db.repos.routes.list().filter((r) => opts.all || !r.reviewed_at);
   io.err(`${routes.length} route(s) to review. For each: [a]ctive [p]inned e[x]cluded [g]one [s]kip [q]uit; then edit tasks.`);
   for (const r of routes) {
@@ -52,5 +52,48 @@ export async function reviewMap(ctx: CoreContext, ask: (q: string) => Promise<st
     else if (a === 'n') { ctx.db.repos.denylist.setStatus(d.id, 'rejected'); out.rejected++; } else continue;
     ctx.db.repos.audit.insert({ actor: opts.actor, action: 'map.review.denylist', subject: d.pattern, detail: { kind: d.kind, status: a === 'y' ? 'active' : 'rejected' } });
   }
+  // The scout's facts and notes, in the same review (technical design, "Human review").
+  out.facts = await reviewFacts(ctx, ask, io, { actor: opts.actor });
+  return out;
+}
+
+/**
+ * The scout's facts and notes (technical design, "Human review"): approving activates a proposed
+ * fact; the reviewer can edit or reject any fact. Active facts not yet reviewed can be kept (marked
+ * reviewed), edited or rejected. Capability facts come from code and are only listed.
+ */
+export async function reviewFacts(ctx: CoreContext, ask: (q: string) => Promise<string>, io: ReviewIo,
+  opts: { actor: string; role?: string }): Promise<{ approved: number; rejected: number; edited: number; kept: number }> {
+  const out = { approved: 0, rejected: 0, edited: 0, kept: 0 };
+  const facts = new Facts(ctx.db, ctx.secrets ?? []);
+  const all = facts.list().filter((f) => f.kind !== 'capability' && (!opts.role || f.account_role === opts.role || f.account_role === null));
+  const caps = facts.list({ status: 'active', kind: 'capability' });
+  if (caps.length) io.err(`\nCapability probe: ${caps.map((c) => `${c.key} ${JSON.parse(c.value).ok ? 'ok' : 'FAILED'}`).join(', ')}`);
+  const todo = all.filter((f) => f.status === 'proposed' || (f.status === 'active' && !f.reviewed_at));
+  io.err(`\n${todo.length} scout fact(s) to review. Proposed: [a]pprove [r]eject [e]dit [s]kip [q]uit. Active: [k]eep [r]eject [e]dit [s]kip [q]uit.`);
+  for (const f of todo) {
+    io.err(`\n${f.status.toUpperCase()} ${f.kind} (${f.account_role ?? 'all roles'}) ${f.key}\n  ${describeFact(f)}\n  ${f.verify_detail ?? 'not verified yet'}`);
+    const a = (await ask(f.status === 'proposed' ? 'approve? ' : 'keep? ')).toLowerCase();
+    if (a === 'q') break;
+    if (a === 'r') {
+      const reason = (await ask('reason? ')) || 'rejected in review';
+      facts.reject(f.id, opts.actor, reason); out.rejected++;
+    } else if (a === 'e') {
+      const value = await ask(`new value as JSON (blank keeps ${f.value})? `);
+      const note = await ask('new note (blank keeps it)? ');
+      try {
+        facts.edit(f.id, opts.actor, { ...(value ? { value: JSON.parse(value) as unknown } : {}), ...(note ? { note } : {}) });
+        if (f.status === 'proposed' && (await ask('approve the edited fact? ')).toLowerCase() === 'y') { facts.activate(f.id, opts.actor, opts.actor); out.approved++; }
+        out.edited++;
+      } catch (e) { io.err(`  not saved: ${(e as Error).message}`); }
+    } else if (a === 'a' && f.status === 'proposed') {
+      facts.activate(f.id, opts.actor, opts.actor); out.approved++;
+    } else if (a === 'k' && f.status === 'active') {
+      facts.edit(f.id, opts.actor, {}); out.kept++;
+    }
+  }
+  if (!all.length && !caps.length) return out;
+  syncRecipes(ctx.db, ctx.config);
+  try { writeNotes(ctx.db, ctx.config, ctx.baseDir ?? process.cwd(), ctx.secrets ?? []); } catch (e) { io.err(`notes not written: ${(e as Error).message}`); }
   return out;
 }

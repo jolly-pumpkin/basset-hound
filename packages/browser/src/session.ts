@@ -12,6 +12,20 @@ import { networkQuiet, now, pathOf, trackNetwork } from './util.ts';
 
 interface LogLine { at: number; kind: 'console' | 'network'; line: string }
 
+/**
+ * What the scout learned and code verified (technical design, "Where notes live"): the session
+ * dismisses known interruptions and waits on a route's readiness signal after each navigation, so
+ * crawlers don't mistake a banner or a slow load for a bug. Dismissals go through the Guard and are
+ * not recorded as steps.
+ */
+export interface SessionEnvironment {
+  interruptions: { name: string; selector: string }[];
+  /** The readiness signal for a page path, if one is known. */
+  readinessFor(path: string): { ready: string | null; gone: string | null } | undefined;
+  /** How long to wait for a readiness signal (default 15 s). */
+  readyTimeoutMs?: number;
+}
+
 export class BrowserSession {
   readonly steps: Step[] = [];
   /** Every evidence ID this session produced (snapshots, captures, signals). */
@@ -22,6 +36,7 @@ export class BrowserSession {
   readonly #evidence: EvidenceWriter;
   readonly #log: LogLine[] = [];
   #n = 0;
+  #env: SessionEnvironment | null = null;
 
   constructor(job: JobContext, guard: Guard, hub: SignalHub, evidence: EvidenceWriter) {
     this.#job = job; this.#guard = guard; this.#hub = hub;
@@ -37,6 +52,35 @@ export class BrowserSession {
   }
 
   get page(): Page { return this.#job.page; }
+
+  setEnvironment(env: SessionEnvironment | null): void { this.#env = env; }
+
+  /** Dismisses visible known interruptions and waits on the page's readiness signal. */
+  async applyEnvironment(): Promise<{ dismissed: string[]; ready: boolean | null }> {
+    const env = this.#env;
+    if (!env) return { dismissed: [], ready: null };
+    const dismissed: string[] = [];
+    for (const i of env.interruptions) {
+      try {
+        const loc = this.page.locator(i.selector).first();
+        if (!(await loc.isVisible({ timeout: 200 }).catch(() => false))) continue;
+        const el = await this.#guard.checkElement(this.page, 'click', i.selector);
+        await el.click({ timeout: 2000 });
+        dismissed.push(i.name);
+      } catch { /* refused or gone: leave it */ }
+    }
+    const r = env.readinessFor(pathOf(this.page.url()));
+    let ready: boolean | null = null;
+    if (r) {
+      const timeout = env.readyTimeoutMs ?? 15_000;
+      try {
+        if (r.ready) await this.page.locator(r.ready).first().waitFor({ state: 'visible', timeout });
+        if (r.gone) await this.page.locator(r.gone).first().waitFor({ state: 'hidden', timeout });
+        ready = true;
+      } catch { ready = false; }
+    }
+    return { dismissed, ready };
+  }
   get evidence(): EvidenceWriter { return this.#evidence; }
 
   #push(kind: LogLine['kind'], line: string) {
@@ -55,8 +99,10 @@ export class BrowserSession {
       await this.page.goBack().catch(() => {});
       throw e;
     }
-    if (this.page.url() !== before) await this.#hub.afterNavigation(this.page);
-    else await this.#hub.settle();
+    if (this.page.url() !== before) {
+      await this.applyEnvironment();
+      await this.#hub.afterNavigation(this.page);
+    } else await this.#hub.settle();
   }
 
   async navigate(path: string) {
@@ -87,10 +133,11 @@ export class BrowserSession {
     return { url: this.page.url() };
   }
 
-  async type(selector: string, text: string) {
+  /** `o.record` is what the step records instead of the typed text (a placeholder, never a secret). */
+  async type(selector: string, text: string, o: { record?: string } = {}) {
     const loc = await this.#guard.checkElement(this.page, 'type', selector);
     await loc.fill(text, { timeout: 10_000 });
-    this.#step('type', selector, text);
+    this.#step('type', selector, o.record ?? text);
     await this.#settle(this.page.url());
     return { ok: true };
   }

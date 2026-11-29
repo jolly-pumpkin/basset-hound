@@ -150,6 +150,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@basset/plugin-api": "workspace:*",
+        "yaml": "2.9.1",
       },
     },
     "packages/review-ui": {

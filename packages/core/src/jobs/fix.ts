@@ -47,7 +47,7 @@ export const fixHandler: JobHandler = {
   implemented: true,
   timeoutMs: (ctx) => ((ctx.config.harness.timeout_s.fix ?? 2700) + 30 * 60) * 1000,     // the agent, plus clone and setup
   async handle(job, ctx) {
-    const fix = fixConfig(ctx.config);
+    const fix = fixConfig(ctx.config, ctx.db);
     const ticketId = job.subject;
     const t = ticketId ? ctx.db.repos.tickets.get(ticketId) : undefined;
     if (!t) throw new JobFailure(`fix: no ticket ${ticketId ?? '(none)'}`);

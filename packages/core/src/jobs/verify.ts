@@ -64,7 +64,7 @@ export const verifyHandler: JobHandler = {
   implemented: true,
   timeoutMs: () => 90 * 60_000,                    // ci alone may poll for 60 minutes
   async handle(job, ctx) {
-    const fix = fixConfig(ctx.config);
+    const fix = fixConfig(ctx.config, ctx.db);
     const p = ctx.params as { pr?: string };
     const pr = p.pr ? ctx.db.repos.prs.get(p.pr) : undefined;
     if (!pr || pr.number === null || !pr.head_sha || !pr.base_sha) throw new JobFailure(`verify: no PR ${p.pr ?? '(none)'} with a number, base and head`);

@@ -20,7 +20,8 @@ export async function trimmedDom(page: Page): Promise<string> {
         if (v !== null) attrs.push(`${a}="${v.slice(0, 80)}"`);
       }
       if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
-        attrs.push(`value="${String(el.value).slice(0, 80)}"`);
+        // A password field's value is never shown (the scout types placeholders the core substitutes).
+        attrs.push(`value="${el instanceof HTMLInputElement && el.type === 'password' ? (el.value ? '[hidden]' : '') : String(el.value).slice(0, 80)}"`);
         if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) attrs.push(`checked="${el.checked}"`);
       }
       const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent?.trim()).filter(Boolean).join(' ');
