@@ -4,6 +4,7 @@ import { Cron } from 'croner';
 import { iso } from './clock.ts';
 import { CLOCK_KINDS } from './config/schema.ts';
 import { KEYS } from './control.ts';
+import { fixCapacity } from './jobs/fix.ts';
 import { CLASSIFY_BATCH } from './jobs/classify.ts';
 import type { JobRegistry } from './jobs/registry.ts';
 import type { CoreContext } from './jobs/types.ts';
@@ -91,6 +92,36 @@ export function enqueueQueueWork(ctx: CoreContext, registry: JobRegistry): numbe
       const res = ctx.queue.enqueue({ kind: 'classify', subject: batch[0]!, dedupeKey: `classify:${batch[0]}`,
         params: { findings: batch }, createdBy: 'scheduler' });
       if (res.created) created++;
+    }
+  }
+  created += enqueueFixWork(ctx, registry);
+  return created;
+}
+
+/**
+ * fix: the oldest ready_to_fix ticket, one at a time, only while under fix.per_hour and
+ * fix.max_open_prs (a ticket whose fix job went dead is skipped; it shows in basset jobs). verify:
+ * a PR in verifying whose ticket is verifying and has no verify job for its head yet (recovery; fix
+ * and revise enqueue verify themselves). revise is enqueued only by verify and sync.
+ */
+export function enqueueFixWork(ctx: CoreContext, registry: JobRegistry): number {
+  let created = 0;
+  if (!ctx.config.fix) return 0;
+  if (registry.get('fix')?.implemented) {
+    const active = ['queued', 'running'].some((state) => ctx.db.repos.jobs.list({ state: state as 'queued', kind: 'fix', limit: 1 }).length > 0);
+    if (!active && fixCapacity(ctx) === null) {
+      const dead = new Set(ctx.db.repos.jobs.list({ state: 'dead', kind: 'fix', limit: 10_000 }).map((j) => j.subject));
+      const next = ctx.db.repos.tickets.list({ state: 'ready_to_fix' }).filter((t) => !dead.has(t.id))
+        .sort((a, b) => a.updated_at.localeCompare(b.updated_at) || a.id.localeCompare(b.id))[0];
+      if (next && ctx.queue.enqueue({ kind: 'fix', subject: next.id, dedupeKey: `fix:${next.id}`, createdBy: 'scheduler' }).created) created++;
+    }
+  }
+  if (registry.get('verify')?.implemented) {
+    for (const pr of ctx.db.repos.prs.list({ state: 'verifying' })) {
+      if (!pr.head_sha || ctx.db.repos.tickets.get(pr.ticket_id)?.state !== 'verifying') continue;
+      const key = `verify:${pr.id}:${pr.head_sha}`;
+      if (ctx.db.get('SELECT 1 FROM jobs WHERE dedupe_key = :key', { key })) continue;
+      if (ctx.queue.enqueue({ kind: 'verify', subject: pr.ticket_id, dedupeKey: key, params: { pr: pr.id }, createdBy: 'scheduler' }).created) created++;
     }
   }
   return created;

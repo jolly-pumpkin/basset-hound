@@ -57,10 +57,16 @@ export interface RoleRunOptions {
   handlers?: RunHandlers;
   /** Default: every MCP tool the role may call. */
   allowedTools?: string[];
-  /** Override harness / timeout (tests, conformance). */
+  /** Override harness / model / timeout (review_pr's own harness, tests, conformance). */
   harness?: string;
+  model?: string | null;
   timeoutMs?: number;
+  /** Run in this directory (fix and revise: the target repo's checkout) instead of a fresh one. */
+  workdir?: string;
 }
+
+/** revise is a fix round: without its own entry it uses fix's timeout and spend cap. */
+const FALLBACK_ROLE: Partial<Record<Role, Role>> = { revise: 'fix' };
 
 export interface RoleRunResult {
   runId: string;
@@ -83,9 +89,11 @@ export async function runRole(ctx: CoreContext, o: RoleRunOptions): Promise<Role
   const adapter = ctx.harnesses.get(harnessName);
   const template = o.template ?? (o.role as PromptTemplate);
   const prompt = renderPrompt(config, template, o.slots ?? {}, { mode: o.mode, db, input: o.input });
-  const runId = db.repos.runs.start({ jobId: o.job.id, role: o.role, harness: adapter.name, model: resolved.model,
+  const model = o.model !== undefined ? o.model : resolved.model;
+  const runId = db.repos.runs.start({ jobId: o.job.id, role: o.role, harness: adapter.name, model,
     mode: o.mode ?? null, promptHash: prompt.hash });
-  const workdir = join(dataDir(config), 'work', runId);
+  const workdir = o.workdir ?? join(dataDir(config), 'work', runId);
+  const fb = FALLBACK_ROLE[o.role];
   mkdirSync(workdir, { recursive: true });
   const mcp = ctx.mcp ? [await ctx.mcp.attach({ runId, jobId: o.job.id, role: o.role }, o.handlers)] : [];
   const spec: JobSpec = {
@@ -94,9 +102,9 @@ export async function runRole(ctx: CoreContext, o: RoleRunOptions): Promise<Role
     resultSchema: jsonSchemaFor(template),
     mcpServers: mcp,
     allowedTools: o.allowedTools ?? toolsForRole(o.role),
-    model: resolved.model,
-    timeoutMs: o.timeoutMs ?? (config.harness.timeout_s[o.role] ?? 600) * 1000,
-    maxSpendUsd: config.limits.per_job_spend_usd[o.role] ?? 0,
+    model,
+    timeoutMs: o.timeoutMs ?? (config.harness.timeout_s[o.role] ?? (fb && config.harness.timeout_s[fb]) ?? 600) * 1000,
+    maxSpendUsd: config.limits.per_job_spend_usd[o.role] ?? (fb && config.limits.per_job_spend_usd[fb]) ?? 0,
     env: roleEnv(adapter.name),
   };
   let res: HarnessResult;

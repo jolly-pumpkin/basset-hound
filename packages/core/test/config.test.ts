@@ -20,6 +20,14 @@ describe('config', () => {
     expect(c.target.accounts[0]!.password).toBe(testEnv.T_PASS);
   });
 
+  it('M6: review_pr off, repo scout off and refused when turned on, setup egress limited to the registry', () => {
+    const c = testConfig();
+    expect(c.review_pr.enabled).toBe(false);
+    expect(c.scout.repo_scout).toBe(false);
+    expect(c.sandbox.registry_hosts).toEqual(['registry.npmjs.org:443']);
+    expect(() => parseConfig({ ...minimalRaw(), scout: { repo_scout: true } }, testEnv)).toThrow(/needs the scout/);
+  });
+
   it('rejects unknown keys at any depth', () => {
     const raw = minimalRaw() as Record<string, any>;
     raw.surprise = true;

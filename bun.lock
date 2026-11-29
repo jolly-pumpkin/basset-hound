@@ -17,9 +17,11 @@
       "name": "@basset/conformance",
       "version": "0.0.0",
       "dependencies": {
+        "@basset/browser": "workspace:*",
         "@basset/core": "workspace:*",
         "@basset/harness": "workspace:*",
         "@basset/plugin-api": "workspace:*",
+        "@basset/plugins-oss": "workspace:*",
         "@basset/prompts": "workspace:*",
         "yaml": "2.9.1",
         "zod": "4.6.7",

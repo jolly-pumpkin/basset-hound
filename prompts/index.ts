@@ -20,6 +20,8 @@ export type { ClassifyResult } from './classify.schema.ts';
 export type { ClassifyConfirmResult } from './classify.confirm.schema.ts';
 export type { CrawlNotifyResult } from './crawl_notify.schema.ts';
 export type { ExploreResult } from './explore.schema.ts';
+export type { FixResult } from './fix.schema.ts';
+export type { ReviewPrResult } from './review_pr.schema.ts';
 export { FINDING_KINDS as CRAWL_UI_FINDING_KINDS, MODES as CRAWL_UI_MODES } from './crawl_ui.schema.ts';
 
 export const PROMPT_ROLES = ['explore', 'crawl_ui', 'crawl_notify', 'classify', 'fix', 'revise', 'review_pr'] as const;

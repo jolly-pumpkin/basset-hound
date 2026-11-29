@@ -174,6 +174,15 @@ const sandbox = obj({
   network: z.literal('per-role').default('per-role'),
   cpus: z.number().positive().default(2),
   memory_mb: z.number().int().positive().default(4096),
+  /** Package registries the setup phase (fix.repo.workdir_setup) may reach; nothing else may (design addendum 28). */
+  registry_hosts: z.array(z.string().min(1)).default(['registry.npmjs.org:443']),
+}).prefault({});
+
+// The design's scout section. Only repo_scout exists so far: the scout itself is an outstanding M3
+// item (design addendum 15), so the optional M6 repo scout cannot be turned on (addendum 20).
+const scout = obj({
+  repo_scout: z.boolean().default(false)
+    .refine((v) => !v, 'scout.repo_scout needs the scout, which is not built yet (design addenda 15 and 20); set fix.repo.workdir_setup, fix.test_cmd and fix.single_test_cmd instead'),
 }).prefault({});
 
 export const configSchema = obj({
@@ -186,6 +195,7 @@ export const configSchema = obj({
   crawl,
   notifications,
   harness,
+  scout,
   review_pr: reviewPr,
   fix: fix.nullable().default(null),
   schedule,

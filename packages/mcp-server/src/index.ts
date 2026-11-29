@@ -73,7 +73,7 @@ const DESCRIPTIONS: Record<ToolName, string> = {
   'sink.messages': 'Messages captured for that test account since the job started.',
   'board.get_ticket': 'Read one ticket (read only).',
   'board.candidates': 'Candidate duplicate tickets for a finding (read only).',
-  'repo.repro': 'Run the stored repro script against the local app; returns pass/fail and evidence.',
+  'repo.repro': "Run the ticket's stored repro against the target app (design addendum 27); returns present, gone or error, and its output.",
 };
 
 /** A tool's implementation. Throw ToolRefusal to refuse with a reason (still audited). */

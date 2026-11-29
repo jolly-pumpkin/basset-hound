@@ -3,9 +3,9 @@
 // non-root with a read-only root filesystem, a writable workdir, --cap-drop=ALL, no Docker socket,
 // CPU and memory limits, and are removed when the job ends. Containers receive only the role's
 // credentials, as environment variables.
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Role } from '@basset/plugin-api';
@@ -39,24 +39,35 @@ export interface EgressPolicy {
   hosts: string[];
 }
 
+/** Sandboxes that run commands, not agents: the setup phase and the verify checks. */
+export type CommandSandbox = 'verify' | 'setup';
+
+/** Default package registries the setup phase may reach (sandbox.registry_hosts). */
+export const DEFAULT_REGISTRY_HOSTS = ['registry.npmjs.org:443'];
+
 /**
  * Egress per role, from the design's sandbox table: crawlers and classify reach only Basset's MCP
- * server and the model API. fix/revise add the code host; package registries are reachable only
- * during setup (not through this policy). verify reaches the code host's read API only.
+ * server and the model API. fix and revise reach the same: the core clones and pushes on the host,
+ * so no code-host token or host is needed inside (design addendum 23). Package registries are
+ * reachable only in the setup phase, which runs `fix.repo.workdir_setup` before the agent or the
+ * checks (addendum 28). verify's checks run with no egress at all: the core polls the code host.
  */
-export function egressFor(role: Role | 'verify', opts: { harness: string; mcpHost: string | null; codeHost?: string[] }): EgressPolicy {
+export function egressFor(role: Role | CommandSandbox, opts: { harness: string; mcpHost: string | null; registryHosts?: string[] }): EgressPolicy {
   const model = MODEL_API_HOSTS[opts.harness] ?? [];
   const mcp = opts.mcpHost ? [opts.mcpHost] : [];
-  const code = opts.codeHost ?? ['github.com:443', 'api.github.com:443'];
   switch (role) {
     case 'explore': case 'crawl_ui': case 'crawl_notify': case 'classify': case 'review_pr':
-      return { hosts: [...mcp, ...model] };
     case 'fix': case 'revise':
-      return { hosts: [...mcp, ...model, ...code] };
+      return { hosts: [...mcp, ...model] };
+    case 'setup':
+      return { hosts: [...(opts.registryHosts ?? DEFAULT_REGISTRY_HOSTS)] };
     case 'verify':
-      return { hosts: code.filter((h) => h.startsWith('api.')) };
+      return { hosts: [] };
   }
 }
+
+/** Roles whose containers write into a git checkout the host then reads and pushes (umask 000). */
+const SHARED_WORKDIR_ROLES = new Set(['fix', 'revise', 'verify', 'setup']);
 
 export interface SandboxOptions {
   imagePrefix?: string;          // sandbox.image_prefix
@@ -87,6 +98,25 @@ export class DockerSandbox implements ProcessRunner {
   }
 
   networkName(role: string): string { return `basset-${role}`; }
+
+  /**
+   * Runs one shell command (not an agent) in a role's sandbox: the setup phase ('setup', in the
+   * image of `image`) or a verify check ('verify'). Returns the exit code and combined output.
+   */
+  async exec(o: { role: CommandSandbox; image?: string; cmd: string; cwd: string; env?: Record<string, string>; timeoutMs: number;
+    signal?: AbortSignal }): Promise<{ exit: number; output: string; timedOut: boolean }> {
+    const lines: string[] = [];
+    const p = this.spawn({ role: o.role, image: o.image, cmd: '/bin/sh', args: ['-c', o.cmd], cwd: o.cwd, env: o.env ?? {} },
+      (_s, l) => { lines.push(l); });
+    let timedOut = false;
+    const kill = () => { timedOut = true; p.kill('SIGTERM'); setTimeout(() => p.kill('SIGKILL'), 10_000).unref(); };
+    const t = setTimeout(kill, o.timeoutMs);
+    o.signal?.addEventListener('abort', kill, { once: true });
+    const exit = await p.exited;
+    clearTimeout(t);
+    o.signal?.removeEventListener('abort', kill);
+    return { exit: exit.code ?? 1, output: lines.join('\n'), timedOut };
+  }
 
   proxyName(role: string, policy: EgressPolicy): string {
     const h = createHash('sha256').update(JSON.stringify([...policy.hosts].sort())).digest('hex').slice(0, 10);
@@ -152,7 +182,7 @@ export class DockerSandbox implements ProcessRunner {
 
   containerArgs(spec: ProcessSpec, name: string): string[] {
     const role = spec.role ?? 'classify';
-    const image = this.#o.image ?? `${this.#o.imagePrefix}/${ROLE_IMAGE[role as Role] ?? role}`;
+    const image = this.#o.image ?? `${this.#o.imagePrefix}/${spec.image ?? ROLE_IMAGE[role as Role] ?? role}`;
     const proxy = `http://egress:${PROXY_PORT}`;
     const args = ['run', '--rm', '-i', '--name', name, '--label', 'basset-job=1',
       '--network', this.networkName(role),
@@ -166,7 +196,12 @@ export class DockerSandbox implements ProcessRunner {
     if (!('HOME' in spec.env)) args.push('-e', 'HOME=/tmp/home');
     // Values are passed through the docker CLI's environment, never on its command line.
     for (const k of Object.keys(spec.env)) args.push('-e', k);
-    args.push('--entrypoint', spec.cmd, image, ...spec.args);
+    if (SHARED_WORKDIR_ROLES.has(role)) {
+      // Files the container creates stay writable by the host, which reads, commits and pushes them.
+      args.push('--entrypoint', '/bin/sh', image, '-c', 'umask 0000 && exec "$0" "$@"', spec.cmd, ...spec.args);
+    } else {
+      args.push('--entrypoint', spec.cmd, image, ...spec.args);
+    }
     return args;
   }
 
@@ -209,12 +244,21 @@ export class DockerSandbox implements ProcessRunner {
   }
 }
 
-/** The container user (uid 10001) must be able to write the bind-mounted workdir. */
+/**
+ * The container user (uid 10001) must be able to write the bind-mounted workdir. Executable bits
+ * are kept (scripts, node_modules/.bin), symlinks are not followed, and in a git checkout the mode
+ * change is not a change (core.fileMode false).
+ */
 function openForContainer(dir: string): void {
   if (!existsSync(dir)) return;
   const walk = (p: string) => {
-    try { chmodSync(p, statSync(p).isDirectory() ? 0o777 : 0o666); } catch { /* not ours */ }
-    if (statSync(p).isDirectory()) for (const e of readdirSync(p)) walk(join(p, e));
+    const st = lstatSync(p);
+    if (st.isSymbolicLink()) return;
+    try { chmodSync(p, st.isDirectory() || st.mode & 0o111 ? 0o777 : 0o666); } catch { /* not ours */ }
+    if (st.isDirectory()) for (const e of readdirSync(p)) walk(join(p, e));
   };
   walk(dir);
+  if (existsSync(join(dir, '.git', 'config'))) {
+    try { execFileSync('git', ['-C', dir, 'config', 'core.fileMode', 'false'], { stdio: 'ignore' }); } catch { /* not a repo */ }
+  }
 }

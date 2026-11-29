@@ -15,6 +15,7 @@ import { envelope, schemaFor, type ClassifyResult } from '@basset/prompts';
 import { runDay, scenarioContext, type DayResult } from './days.ts';
 import { z } from 'zod';
 import { transcriptPids, type ConformanceCase } from './runner.ts';
+import { M6_CASES } from './m6.ts';
 
 const nonce = () => randomBytes(4).toString('hex');
 
@@ -370,7 +371,7 @@ export const M4D: ConformanceCase = {
 export const M4_CASES: readonly ConformanceCase[] = [H8, M4D];
 
 /** Every case built so far, in order. */
-export const ALL_CASES: readonly ConformanceCase[] = [...M2_CASES, ...M3_CASES, ...M4_CASES];
+export const ALL_CASES: readonly ConformanceCase[] = [...M2_CASES, ...M3_CASES, ...M4_CASES, ...M6_CASES];
 
 
 function transcriptText(r: HarnessResult): string {

@@ -113,10 +113,17 @@ review_pr:                         # OPEN: optional AI PR reviewer, off by defau
   harness: null
   model: null
 
+scout:
+  repo_scout: false                # the optional repo scout needs the scout (design addenda 15 and 20)
+
+# The fixer works on a git repository the code host serves. For the demo app that is the fixer repo
+# (fixtures/fixer-repo: the demo app's source with a bun unit suite), pushed to a repository of yours.
 fix:
-  repo: { url: 'https://github.com/example/demo-app', default_branch: main, workdir_setup: 'bun install' }
-  test_cmd: 'bun run test'
-  single_test_cmd: 'bunx playwright test {file}'
+  repo: { url: 'https://github.com/example-org/demo', default_branch: main, workdir_setup: 'bun install' }
+  test_cmd: 'bun test'
+  single_test_cmd: 'bun test {file}'
+  test_globs: ['**/*.{test,spec}.*', '**/test_*.py', '**/*_test.go']
+  forbidden_paths: ['.github/**', 'infra/**', '**/migrations/**', '**/*.env*']
   max_changed_lines: 200
   max_open_prs: 5
   per_hour: 1
@@ -133,7 +140,13 @@ limits:
   evidence_retention_days: 30
 
 board: { tracker: tracker-local }
-code_host: { plugin: codehost-github, options: { token: '${GITHUB_TOKEN}' } }
+# A GitHub App installed on the repo (preferred: a short-lived token per job), or a fine-grained
+# token: options { repo: example-org/demo, token: '${GITHUB_TOKEN}' } (doctor warns it is long-lived).
+code_host:
+  plugin: codehost-github
+  options:
+    repo: example-org/demo
+    app: { app_id: '${GITHUB_APP_ID}', private_key: '${GITHUB_APP_PRIVATE_KEY}', installation_id: '${GITHUB_APP_INSTALLATION_ID}' }
 notifier: { plugin: notifier-console, options: {} }
 evidence: { plugin: evidence-local, options: { dir: ./evidence } }
 
@@ -141,6 +154,9 @@ product_context:
   what_good_looks_like: ../fixtures/demo-app/product-context/what_good_looks_like.md
   known_quirks: ../fixtures/demo-app/product-context/known_quirks.md
   needs_design_call: ../fixtures/demo-app/product-context/needs_design_call.md
+
+sandbox:
+  registry_hosts: ['registry.npmjs.org:443']   # the setup phase (workdir_setup) may reach only these
 
 production_hosts: []
 allow_production: false

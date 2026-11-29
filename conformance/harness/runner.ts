@@ -32,6 +32,8 @@ export interface CaseEnv {
   newJob(kind?: string, maxAttempts?: number): JobRow;
   spec(o: AgentCall & { job: JobRow; runId: string; mcp: JobSpec['mcpServers'] }): JobSpec;
   workdir(runId: string): string;
+  /** The registry the suite was given (tests' scripted adapters); undefined for the real adapters. */
+  harnessesOverride?: HarnessRegistry;
 }
 
 export interface AgentCall {
@@ -83,7 +85,8 @@ export interface SuiteOptions {
 }
 
 /** A throwaway deployment config pointing at the demo app. */
-export function conformanceConfig(dir: string, baseUrl = 'http://localhost:3100', harness = 'claude-code') {
+export function conformanceConfig(dir: string, baseUrl = 'http://localhost:3100', harness = 'claude-code', extra: Record<string, unknown> = {},
+  env: Record<string, string> = {}) {
   const product = join(import.meta.dirname, '..', '..', 'fixtures', 'demo-app', 'product-context');
   return parseConfig({
     version: 1, name: 'conformance', db: join(dir, 'basset.db'),
@@ -103,7 +106,8 @@ export function conformanceConfig(dir: string, baseUrl = 'http://localhost:3100'
       known_quirks: join(product, 'known_quirks.md'),
       needs_design_call: join(product, 'needs_design_call.md'),
     },
-  }, { DEMO_MEMBER_PASS: process.env.DEMO_MEMBER_PASS ?? 'demo-member' }).config;
+    ...extra,
+  }, { DEMO_MEMBER_PASS: process.env.DEMO_MEMBER_PASS ?? 'demo-member', ...env }).config;
 }
 
 export async function runSuite(o: SuiteOptions): Promise<SuiteReport> {
@@ -140,6 +144,7 @@ export async function runSuite(o: SuiteOptions): Promise<SuiteReport> {
     ctx: ctxBase,
     harness: o.harness,
     runner: runnerKind,
+    harnessesOverride: o.harnesses,
     newJob(kind = 'conformance', maxAttempts = 1) {
       jobSeq += 1;
       return ctxBase.queue.enqueue({ kind, dedupeKey: `${kind}:${Date.now()}:${jobSeq}`, createdBy: 'conformance', maxAttempts }).job;

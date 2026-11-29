@@ -19,6 +19,18 @@ export interface CodeHost {
   getStatus(repo: string, number: number): Promise<PrStatus>;  // CI, reviews, merged
 }
 
+/**
+ * Optional git transport a CodeHost may also offer (design addendum 23). The core clones the target
+ * repo and pushes basset/* branches itself, on the Basset host; the credentials returned here never
+ * enter an agent container. `username`/`password` are null for a remote that needs none (a local path).
+ */
+export interface CodeHostGit {
+  gitRemote(repo: string): Promise<{ url: string; username: string | null; password: string | null }>;
+}
+
+/** Branches Basset may create and push (technical design, "Security and sandboxing"). */
+export const BASSET_BRANCH = /^basset\/[A-Za-z0-9._/-]+$/;
+
 export interface Notifier { post(m: { level: 'info' | 'ask' | 'alert'; text: string;
   link?: string }): Promise<void> }
 

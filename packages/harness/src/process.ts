@@ -10,6 +10,8 @@ export interface ProcessSpec {
   stdin?: string;
   /** Role whose sandbox should run this process (DockerRunner picks image and network from it). */
   role?: string;
+  /** Image to use instead of the role's (the setup phase runs in the fix or verify image). */
+  image?: string;
 }
 
 export interface Exit { code: number | null; signal: string | null }

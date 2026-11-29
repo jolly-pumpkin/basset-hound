@@ -81,7 +81,8 @@ export class PluginRegistry {
       throw new ConfigError(`Options for ${kind} '${id}' are invalid:`,
         (parsed.error?.issues ?? []).map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`));
     }
-    const instance = await reg.impl.create(parsed.data, this.context(id, options));
+    // The plugin's fetch may reach hosts named in its options, defaults included (e.g. api_url).
+    const instance = await reg.impl.create(parsed.data, this.context(id, { ...options, ...(parsed.data as Record<string, unknown>) }));
     return withTimeouts(instance as object, `${kind} '${id}'`, timeoutMs) as KindMap[K];
   }
 

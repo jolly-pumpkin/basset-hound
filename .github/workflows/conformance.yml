@@ -47,6 +47,8 @@ jobs:
           docker build -t basset/egress-proxy -f egress-proxy.Dockerfile .
           docker build -t basset/crawl -f crawl.Dockerfile .
           docker build -t basset/classify -f classify.Dockerfile .
+          docker build -t basset/fix -f fix.Dockerfile .
+          docker build -t basset/verify -f verify.Dockerfile .
       - name: demo app (H6, H7, H11)
         working-directory: fixtures/demo-app
         run: |

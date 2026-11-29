@@ -11,6 +11,8 @@ export interface FakeStep {
   costUsd?: number;
   /** Throw instead of returning (simulates an adapter crash). */
   throws?: string;
+  /** Simulates a coding agent's work in the run's workdir (edit files, git commit) before it answers. */
+  edits?: (workdir: string, spec: JobSpec) => void | Promise<void>;
 }
 
 /** A minimal valid envelope for a job: outcome 'done', no result. */
@@ -54,6 +56,7 @@ export class FakeHarness implements HarnessAdapter {
         usage: { wallMs: Date.now() - started } };
     }
     if (step.throws) throw new Error(step.throws);
+    if (step.edits) await step.edits(spec.workdir, spec);
     const envelope = step.envelope === undefined ? null : step.envelope;
     return {
       envelope,
