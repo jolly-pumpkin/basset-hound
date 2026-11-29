@@ -18,7 +18,6 @@ export interface Check { name: string; status: CheckStatus; detail: string }
 /** Plugins named in the design that are not built yet, and the milestone they land in. */
 export const UNBUILT_PLUGINS: Record<string, string> = {
   'notifier-console': 'a later milestone', 'notifier-webhook': 'a later milestone',
-  'codehost-github': 'M6',
   'routes-openapi': 'a later milestone', 'routes-nextjs': 'a later milestone',
 };
 
@@ -65,6 +64,11 @@ export async function doctor(d: DoctorDeps): Promise<Check[]> {
       add(name, 'fail', (e as Error).message);
     }
   }
+  // A personal access token does not expire per job; a GitHub App mints one per job (design addendum 22).
+  if (config.code_host?.plugin === 'codehost-github' && config.code_host.options.token) {
+    add('code host token', 'warn', 'codehost-github uses a long-lived token; prefer the GitHub App mode (app_id, private_key, installation_id), which mints a short-lived token per job');
+  }
+  if (config.fix && !config.code_host) add('fix', 'fail', 'fix is configured but code_host is not');
 
   // Harness CLIs used by any role.
   const used = new Set([config.harness.default, ...Object.values(config.harness.roles).map((r) => r?.harness).filter(Boolean) as string[]]);

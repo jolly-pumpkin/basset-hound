@@ -2,6 +2,7 @@ import type { Role } from '@basset/plugin-api';
 import type { HarnessRegistry } from '@basset/harness';
 import type { Board } from '../board.ts';
 import type { Clock } from '../clock.ts';
+import type { CommandRunner } from '../commands.ts';
 import type { BassetConfig } from '../config/schema.ts';
 import type { Controls } from '../control.ts';
 import type { Db, JobRow } from '../db/index.ts';
@@ -23,6 +24,8 @@ export interface CoreContext {
   mcp?: McpHub;
   /** Directory of basset.yaml (relative plugin paths and options resolve against it). */
   baseDir?: string;
+  /** Runs the target repo's setup and test commands (sandboxed for real jobs). Default: local. */
+  commands?: CommandRunner;
 }
 
 export interface JobContext extends CoreContext {

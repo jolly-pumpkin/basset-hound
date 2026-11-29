@@ -97,6 +97,20 @@ describe('basset CLI', () => {
     expect((await cli('inspect', 'job', 'missing')).code).toBe(1);
   });
 
+  it('prs lists fixer PRs with their verification status', async () => {
+    const tid = seedTriageTicket();
+    const db = openDb(join(dir, 'basset.db'));
+    db.run(`INSERT INTO prs (id, ticket_id, repo, branch, number, url, state, base_sha, head_sha, created_at)
+      VALUES ('P1', :t, 'example-org/demo', 'basset/x', 7, 'https://github.com/example-org/demo/pull/7', 'verifying', 'b', 'h', :now)`,
+    { t: tid, now: new Date().toISOString() });
+    db.repos.verifications.insert({ prId: 'P1', headSha: 'h', check: 'suite', passed: true, detail: null });
+    db.repos.verifications.insert({ prId: 'P1', headSha: 'h', check: 'fail_first', passed: false, detail: 'base passes' });
+    db.close();
+    const rows = JSON.parse((await cli('--json', 'prs', '--state', 'verifying')).out) as { id: string; verification: string }[];
+    expect(rows).toEqual([expect.objectContaining({ id: 'P1', verification: 'failed: fail_first' })]);
+    expect(JSON.parse((await cli('inspect', 'pr', 'P1')).out).verifications).toHaveLength(2);
+  });
+
   it('pause and resume a kind', async () => {
     expect((await cli('pause', 'echo')).code).toBe(0);
     expect((await cli('run', 'echo', '--wait')).code).toBe(3);

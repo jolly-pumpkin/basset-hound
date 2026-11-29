@@ -3,11 +3,16 @@
 // no mirror. Pulled state moves are mapped through board.state_map (an external state that is
 // already a TicketState name maps to itself) and applied through core/board as Gate 1 decisions
 // (source 'tracker'), with the reason taken from the person's latest comment. A move the board
-// does not allow is refused, audited, and the board's state is pushed back. (Code host sync: M6.)
-import type { ExternalChange, TicketState, TicketView, Tracker } from '@basset/plugin-api';
+// does not allow is refused, audited, and the board's state is pushed back.
+// Code host (M6): for each open fixer PR, getStatus. A merge moves the ticket in_review -> merged
+// (and calls release_hook.onMerged); a new change request on an in_review PR starts a revise round
+// while fix.revision_rounds allows, otherwise needs_human (design addendum 26).
+import type { ExternalChange, ReleaseHook, TicketState, TicketView, Tracker } from '@basset/plugin-api';
 import { TICKET_STATES } from '@basset/plugin-api';
 import { pluginsFor } from '../browser.ts';
 import { iso } from '../clock.ts';
+import { codeHostFor } from '../codehost.ts';
+import { requestRevision } from './revise.ts';
 import type { TicketRow } from '../db/rows.ts';
 import type { CoreContext, JobHandler } from './types.ts';
 
@@ -35,6 +40,56 @@ export function mapState(ctx: CoreContext, external: string): TicketState | null
 }
 
 export interface SyncResult { pushed: number; applied: number; refused: number; comments: number }
+export interface CodeHostSyncResult { checked: number; merged: number; revisions: number; needsHuman: number; closed: number }
+
+/** Settings key: how many change-request reviews of a PR sync has already acted on. */
+export const reviewsSeenKey = (prId: string) => `sync:pr:${prId}:changes_requested_seen`;
+
+/** Pulls fixer PRs' reviews, CI and merges from the code host. Null when no fix or code host is configured. */
+export async function runCodeHostSync(ctx: CoreContext, actor: string): Promise<CodeHostSyncResult | null> {
+  if (!ctx.config.fix || !ctx.config.code_host) return null;
+  const prs = (['verifying', 'ready', 'changes_requested'] as const).flatMap((state) => ctx.db.repos.prs.list({ state })).filter((p) => p.number !== null);
+  const r: CodeHostSyncResult = { checked: 0, merged: 0, revisions: 0, needsHuman: 0, closed: 0 };
+  if (!prs.length) return r;
+  const host = await codeHostFor(ctx);
+  for (const pr of prs) {
+    const s = await host.getStatus(pr.repo, pr.number!);
+    r.checked++;
+    const t = ctx.db.repos.tickets.get(pr.ticket_id)!;
+    if (s.state === 'merged') {
+      ctx.db.repos.prs.update(pr.id, { state: 'merged', merged_at: s.mergedAt ?? iso(ctx.clock.now()) });
+      if (t.state === 'in_review') ctx.board.transition(t.id, 'merged', actor, `PR #${pr.number} merged`);
+      else ctx.db.repos.audit.insert({ actor, action: 'sync.merged_outside_review', subject: t.id, detail: { pr: pr.id, ticket_state: t.state } });
+      r.merged++;
+      const rh = ctx.config.release_hook;
+      if (rh?.plugin) {
+        const hook = await (await pluginsFor(ctx)).create('releaseHook', rh.plugin, rh.options) as ReleaseHook;
+        await hook.onMerged({ id: pr.id, ticketId: t.id, repo: pr.repo, number: pr.number, url: pr.url, headSha: pr.head_sha, mergedAt: s.mergedAt });
+      }
+      continue;
+    }
+    if (s.state === 'closed') {
+      ctx.db.repos.prs.update(pr.id, { state: 'closed' });
+      ctx.db.repos.audit.insert({ actor, action: 'sync.pr_closed', subject: t.id, detail: { pr: pr.id, ticket_state: t.state } });
+      r.closed++;
+      continue;
+    }
+    const requests = s.reviews.filter((x) => x.state === 'changes_requested');
+    const seen = ctx.db.repos.settings.get<number>(reviewsSeenKey(pr.id)) ?? 0;
+    if (requests.length > seen) {
+      ctx.db.repos.settings.set(reviewsSeenKey(pr.id), requests.length);
+      if (t.state !== 'in_review') {
+        ctx.db.repos.audit.insert({ actor, action: 'sync.changes_requested_ignored', subject: t.id, detail: { pr: pr.id, ticket_state: t.state } });
+        continue;
+      }
+      const fresh = requests.slice(seen);
+      const feedback = s.reviews.filter((x) => x.body.trim()).map((x) => `Review by ${x.author} (${x.state}):\n${x.body}`).join('\n\n');
+      const next = requestRevision(ctx, actor, pr, 'in_review', feedback, `changes requested by ${fresh.map((x) => x.author).join(', ')}`);
+      if (next === 'revise') r.revisions++; else r.needsHuman++;
+    }
+  }
+  return r;
+}
 
 /** Applies one pulled human state move to the board. Returns whether it changed the ticket. */
 function applyMove(ctx: CoreContext, c: Extract<ExternalChange, { kind: 'state' }>, reasons: Map<string, string>): 'applied' | 'refused' | 'noop' {
@@ -115,9 +170,14 @@ export const syncHandler: JobHandler = {
   kind: 'sync',
   implemented: true,
   async handle(_job, ctx) {
+    const c = await runCodeHostSync(ctx, ctx.actor);
     const r = await runSync(ctx);
-    if (!r) return { outcome: 'nothing_found', summary: 'board.tracker is tracker-local: the board is the tracker, nothing to mirror' };
-    return { outcome: r.pushed + r.applied + r.comments ? 'done' : 'nothing_found',
-      summary: `pushed ${r.pushed}, applied ${r.applied} human move(s), refused ${r.refused}, ${r.comments} comment(s)` };
+    const parts = [
+      r ? `pushed ${r.pushed}, applied ${r.applied} human move(s), refused ${r.refused}, ${r.comments} comment(s)`
+        : 'board.tracker is tracker-local: the board is the tracker, nothing to mirror',
+      ...(c ? [`code host: ${c.checked} PR(s) checked, ${c.merged} merged, ${c.revisions} revise round(s), ${c.needsHuman} to needs_human, ${c.closed} closed`] : []),
+    ];
+    const did = (r ? r.pushed + r.applied + r.comments : 0) + (c ? c.merged + c.revisions + c.needsHuman + c.closed : 0);
+    return { outcome: did ? 'done' : 'nothing_found', summary: parts.join('; ') };
   },
 };

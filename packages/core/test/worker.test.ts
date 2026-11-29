@@ -21,10 +21,10 @@ describe('workers', () => {
   it('a failed outcome retries with backoff; unimplemented kinds fail clearly', async () => {
     const ctx = testContext(); cleanups.push(ctx.cleanup);
     const { job } = ctx.queue.enqueue({ kind: 'echo', params: { outcome: 'failed' }, createdBy: 'test' });
-    const { job: crawl } = ctx.queue.enqueue({ kind: 'fix', createdBy: 'test' });
+    const { job: crawl } = ctx.queue.enqueue({ kind: 'recheck', createdBy: 'test' });
     await tick(ctx, defaultRegistry());
     expect(ctx.db.repos.jobs.get(job.id)).toMatchObject({ state: 'queued', attempts: 1, error: 'echo run ended failed' });
-    expect(ctx.db.repos.jobs.get(crawl.id)!.error).toMatch(/not implemented yet \(lands in M6\)/);
+    expect(ctx.db.repos.jobs.get(crawl.id)!.error).toMatch(/not implemented yet \(lands in M7\)/);
   });
 
   it('enforces the job timeout', async () => {

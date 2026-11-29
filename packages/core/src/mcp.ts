@@ -11,9 +11,7 @@ import type { Db } from './db/index.ts';
 export type RunHandlers = Partial<Record<ToolName, ToolHandler>>;
 
 /** Milestones for tools whose backends are not built yet. */
-export const PENDING_TOOLS: Partial<Record<ToolName, string>> = {
-  'repo.repro': 'M6',
-};
+export const PENDING_TOOLS: Partial<Record<ToolName, string>> = {};
 
 export interface McpHubOptions {
   /** Address to listen on (127.0.0.1, or the docker0 gateway when agents run in sandboxes). */

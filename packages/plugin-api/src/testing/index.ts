@@ -3,3 +3,4 @@
 // Vitest's API (bun test runs them too); vitest is a peer dependency of this entry point only.
 export { describeTrackerContract, type TrackerHarness } from './tracker.ts';
 export { describeMessageSinkContract, type MessageSinkHarness } from './message-sink.ts';
+export { describeCodeHostContract, type CodeHostHarness } from './codehost.ts';

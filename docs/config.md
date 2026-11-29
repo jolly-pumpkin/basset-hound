@@ -13,6 +13,25 @@ Required: `version: 1`, `name`, and `target` (`base_url`, `allowed_hosts`, `auth
 
 Settings marked OPEN in the design ship with their default behind config: `review_pr.enabled` (false) and `limits.evidence_retention_days` (30).
 
+## Fixer (M6)
+
+`fix` turns on the fixer. `code_host` must be set with it.
+
+- `fix.repo: {url, default_branch, workdir_setup}`:
+  - `url` names the repository (`owner/name` is taken from it).
+  - `workdir_setup` installs dependencies in the setup phase, which may reach only `sandbox.registry_hosts` (default `['registry.npmjs.org:443']`).
+- `fix.test_cmd` runs the suite. `fix.single_test_cmd` runs one test file; `{file}` is replaced by its quoted path. `fix.test_globs` say which files are tests.
+- `fix.forbidden_paths`, `fix.max_changed_lines`: limits the fixer's commits must meet before the core pushes them. verify checks them again.
+- `fix.max_open_prs`, `fix.per_hour`: how fast fixes start.
+- `fix.revision_rounds` (default 1): revise rounds per PR, shared by failed verifications and reviewers' change requests.
+- `fix.preview_url_template` (e.g. `https://pr-{number}.preview.example.com`): where `repro_gone` runs the repro. Without it, `repro_gone` is skipped.
+- `code_host: {plugin: codehost-github, options}`:
+  - `repo`: `owner/name`.
+  - Exactly one of `app: {app_id, private_key, installation_id}` (preferred; a short-lived token per job) or `token` (a fine-grained token; doctor warns it is long-lived).
+  - Optional: `api_url` (GitHub Enterprise Server) and `git_url`.
+- `review_pr: {enabled, harness, model}` (OPEN, off): the optional PR reviewer. `harness` defaults to the other model family from the fixer's.
+- `scout.repo_scout` must stay `false` until the scout is built (design addenda 15 and 20).
+
 ## Notifications (M5)
 
 `notifications` turns on `crawl.notify`. `examples/basset.yaml` has a flow for every demo template.

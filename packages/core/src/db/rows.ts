@@ -42,6 +42,10 @@ export interface PrRow {
   created_at: string; merged_at: string | null;
 }
 
+export interface VerificationRow {
+  id: string; pr_id: string; head_sha: string; check_name: string; passed: number; detail: string | null; created_at: string;
+}
+
 export interface EvidenceRow {
   id: string; run_id: string; kind: string; uri: string; mime: string; caption: string | null;
   sha256: string; bytes: number; created_at: string;

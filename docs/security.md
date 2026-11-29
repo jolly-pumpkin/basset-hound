@@ -2,7 +2,7 @@
 
 Access is enforced by containers, network rules and credentials, never by prompts alone. Assume every agent can be prompt-injected by page content, emails or tickets. An injected agent must still be unable to reach anything outside its role.
 
-What is in place today (M5):
+What is in place today (M6):
 
 - **No secrets in config.** Secrets come from the environment through `${NAME}` references, and literal secrets are refused. The logger masks every loaded secret value and common token patterns before writing.
 - **Production guard.** Basset refuses to start against `production_hosts` unless `allow_production: true` is set.
@@ -39,8 +39,16 @@ What is in place today (M5):
 - **Messages are untrusted.** Message HTML is rendered with JavaScript off and every request blocked except images from allowed hosts. A `crawl_notify` finding must quote words that are really in the message, and cite evidence its own run produced, or the core drops it. Links are resolved without cookies.
 - **Tracker mirrors cannot move tickets.** A tracker plugin only reports changes. The core applies a human move through `core/board`, refuses any move the board does not allow (and pushes the board's state back), and ignores the plugin's own account.
 
-Arriving later:
-
-- short-lived code-host tokens limited to `basset/*` branches (M6)
+- **The fixer never holds a code-host token** (design addenda 22, 23, 28, 29).
+  - The core clones the target repo and pushes on the Basset host. The fixer commits in a checkout with no remote.
+  - Before anything is pushed, the core checks the work: a `basset/*` branch for the ticket, no forbidden path, at most `max_changed_lines`, no new dependency in a lockfile, and no harness file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.basset/`, which can hold a login copy). Failing work is never pushed.
+  - Both `codehost-github` and the core refuse any ref outside `basset/*`. Basset never needs merge permission. With the GitHub App mode, each job mints its own short-lived installation token, for the one repository, with contents and pull-request write only. A fine-grained token works too; doctor warns that it is long-lived. Pair either with branch protection on main (human review, passing CI).
+  - Credentials reach git through `GIT_ASKPASS` and the environment, never argv or a logged URL. The target repo's git hooks never run on the host.
+- **The target repo's own commands run sandboxed.**
+  - `fix.repo.workdir_setup` runs in a setup container whose only egress is `sandbox.registry_hosts`.
+  - The fixer (fix, revise) reaches only Basset's MCP server and its model API.
+  - verify's checks (tests, fail_first) run with no egress at all, from fresh clones the fixer never touched.
+  - CI's docker job proves the setup and verify egress.
+- **Verification is code only.** The fixer is told only that its work is checked independently, never what is checked. It sees the output of the checks that failed. The optional PR reviewer (`review_pr`) is off by default, and it can only send a PR back, never approve it.
 
 Report vulnerabilities as described in `SECURITY.md`.

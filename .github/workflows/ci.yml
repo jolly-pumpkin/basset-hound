@@ -110,6 +110,8 @@ jobs:
         run: |
           docker build -t basset/egress-proxy -f egress-proxy.Dockerfile .
           docker build -t basset/crawl -f crawl.Dockerfile .
+          docker build -t basset/verify -f verify.Dockerfile .
+          docker build -t basset/fix -f fix.Dockerfile .
       - name: curl from inside a role container reaches only allowed hosts
         run: bun test packages/harness/test/sandbox.docker.test.ts
         env:

@@ -10,8 +10,9 @@ An open-source, harness-agnostic loop that hunts customer-visible UI and notific
 > - M3: discovery and UI crawling
 > - M4: classify, board, triage, metrics
 > - M5: notification hunting
+> - M6: fixer, verification, revise
 >
-> The fixer and operations land in M6 and M7. See `docs/` for what works today.
+> Operations land in M7. See `docs/` for what works today.
 
 ## Quick start (demo app)
 

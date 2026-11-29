@@ -234,7 +234,7 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
         }
         case 'pr': {
           const pr = r.prs.get(id); if (!pr) throw new UserError(`No pr ${id}`);
-          data = { pr, verifications: ctx.db.all('SELECT * FROM verifications WHERE pr_id = :id ORDER BY created_at', { id }) };
+          data = { pr, verifications: r.verifications.forPr(id) };
           break;
         }
         default: throw new UserError(`inspect expects job, run, ticket or pr (got '${type}')`);
@@ -248,6 +248,18 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     .action((opts: { state?: string }) => withContext((ctx) => {
       const rows = ctx.db.repos.tickets.list(opts);
       emit(rows, () => table(rows as never, ['id', 'state', 'severity', 'surface', 'title']));
+    }));
+
+  program.command('prs')
+    .description('List fixer PRs with verification status')
+    .option('--state <s>')
+    .action((opts: { state?: string }) => withContext((ctx) => {
+      const rows = ctx.db.repos.prs.list(opts).map((p) => {
+        const v = p.head_sha ? ctx.db.repos.verifications.forPr(p.id, p.head_sha) : [];
+        const failed = v.filter((x) => !x.passed).map((x) => x.check_name);
+        return { ...p, verification: !v.length ? 'not verified' : failed.length ? `failed: ${failed.join(', ')}` : 'passed' };
+      });
+      emit(rows, () => table(rows as never, ['id', 'ticket_id', 'number', 'state', 'revision_rounds', 'changed_lines', 'verification', 'url']));
     }));
 
   program.command('ticket <id> <action> [other]')

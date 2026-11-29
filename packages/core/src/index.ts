@@ -1,3 +1,4 @@
+import { LocalCommandRunner, SandboxCommandRunner } from './commands.ts';
 import { DockerSandbox, defaultHarnesses, egressFor, LocalRunner, type HarnessRegistry, type ProcessRunner } from '@basset/harness';
 import type { Role } from '@basset/plugin-api';
 import { join } from 'node:path';
@@ -47,6 +48,17 @@ export * from './classify/stage1.ts';
 export * from './classify/util.ts';
 export * from './doctor.ts';
 export * from './agent.ts';
+export * from './codehost.ts';
+export * from './commands.ts';
+export * from './git.ts';
+export * from './jobs/fix.ts';
+export * from './jobs/revise.ts';
+export * from './jobs/verify.ts';
+export * from './verify/checks.ts';
+export * from './verify/diff.ts';
+export * from './verify/glob.ts';
+export * from './verify/repro.ts';
+export * from './verify/table.ts';
 export * from './mcp.ts';
 export * from './metrics.ts';
 export * from './queue.ts';
@@ -108,6 +120,7 @@ export function createContext(config: BassetConfig, opts: ContextOptions = {}): 
     controls: new Controls(db),
     config,
     harnesses: opts.harnesses ?? harnessesFor(config, mcp, runner),
+    commands: runner === 'docker' ? new SandboxCommandRunner(config) : new LocalCommandRunner(),
     log: opts.log ?? createLogger({ secrets: opts.secrets, base: { deployment: config.name } }),
     clock: opts.clock ?? systemClock,
   };

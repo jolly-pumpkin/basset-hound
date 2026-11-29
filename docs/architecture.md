@@ -1,4 +1,4 @@
-# Architecture (as built through M5)
+# Architecture (as built through M6)
 
 **Rule:** deterministic code decides; models only propose. Only `@basset/harness` may call a model or a coding agent.
 
@@ -138,7 +138,7 @@ The MCP `board.candidates` tool serves the same candidate picker. `{{verdicts.re
 - Sync pulls first. A person's state move is mapped through `board.state_map` (an external state that is already a TicketState name maps to itself) and applied as a Gate 1 decision, with source `tracker` and the reason taken from that person's latest comment.
 - A move the board does not allow, or cannot map, is refused, audited, and the board's state is pushed back.
 - Then tickets changed since the last push are upserted.
-- Code-host sync arrives with M6.
+- Then, with `fix` and `code_host` configured, the code-host part (M6, below).
 
 **tracker-github** (`plugins-oss/src/tracker-github.ts`) mirrors tickets as GitHub issues:
 - An issue is found again by ticket id (plugin kv, and a hidden marker in the body).
@@ -152,7 +152,70 @@ The MCP `board.candidates` tool serves the same candidate picker. `{{verdicts.re
 
 `guard` auto-pauses a crawler mode when its AI findings' precision over 14 days is below `limits.precision_pause_below`, with at least 20 verdicts (addendum 18), and audits `guard.precision_pause`.
 
-**Contract suites.** `@basset/plugin-api/testing` exports `describeTrackerContract` and `describeMessageSinkContract`. Plugin authors run them in their own CI with Vitest (a peer dependency of that entry point only).
+**Contract suites.** `@basset/plugin-api/testing` exports `describeTrackerContract`, `describeMessageSinkContract` and (M6) `describeCodeHostContract`. Plugin authors run them in their own CI with Vitest (a peer dependency of that entry point only).
+
+## Fixer, verification, revise (M6)
+
+The fixer proposes; code decides. A ticket a person approved (`ready_to_fix`) goes through these jobs. Each step is a board transition by the job's actor.
+
+**fix** (`core/jobs/fix.ts`):
+- **Scan.** `scheduler.ts` enqueues the oldest `ready_to_fix` ticket, one at a time, only while fewer than `fix.per_hour` fix jobs started in the last hour and fewer than `fix.max_open_prs` PRs are open (draft, verifying, ready or changes requested). The handler checks both again, so a hand-enqueued `basset run fix` respects them too. A ticket whose fix job went dead is skipped.
+- **Checkout.** The ticket moves to `fixing`. The core clones `fix.repo.url` at its default branch into a fresh workdir, on the Basset host, through the code host's git transport. It keeps the harness's files out of git, removes the remote, and runs `fix.repo.workdir_setup` in the setup phase.
+- **Agent.** `runRole('fix')` runs in that checkout with the template's slots filled exactly as `prompts/fix.md` names them: the ticket, its repro script, the repo's own AGENTS.md or CLAUDE.md, the limits and the product context. The MCP tool `repo.repro` runs the ticket's repro against the target (addendum 27).
+- **Refused.** One of the 7 codes moves the ticket to `needs_human`, with the code and the reason (and any design question). The code is on the run, for `v_fixer_yield`. Anything the fixer left behind is audited and discarded; nothing is pushed.
+- **Done.** The core checks the agent's commits before anything leaves the machine: a `basset/<ticket-id>-…` branch with commits on top of base, no harness files, and scope (forbidden paths, `max_changed_lines`, no new dependency in a lockfile). A violation moves the ticket to `needs_human` with `FORBIDDEN_AREA`, `TOO_LARGE`, `BRANCH`, `NO_COMMITS` or `HARNESS_FILES`, decided by the core. Otherwise the core creates the branch, pushes the agent's commit, opens a draft PR with a body in the template's headings built from the result, inserts the `prs` row, moves the ticket to `verifying` and enqueues `verify:<pr>:<head_sha>`.
+
+**verify** (`core/jobs/verify.ts`, `core/verify/`) is code only and authoritative. It clones the PR head into a fresh directory the fixer never touched, then base from that clone for fail_first. The checks:
+- **no_weakened_tests**: parses the diff for deleted or renamed test files (`fix.test_globs`), removed assertion lines and added skip markers. Both lists are the design's, verbatim.
+- **scope**: the same rules the fixer's push had to meet.
+- **fail_first**: for each new or changed test file, `fix.single_test_cmd` must fail on base with the PR's test files copied in and pass on head. A PR with no such file fails.
+- **suite**: `fix.test_cmd` on head.
+- **ci**: polls `CodeHost.getStatus` until the required checks finish, for up to 60 minutes. No required checks counts as passed.
+- **repro_gone**: runs the repro against `fix.preview_url_template`. With no preview it is skipped, not failed.
+- **review_pr** (OPEN, `review_pr.enabled: false` by default): when enabled, it runs only after every code check passed. It uses `review_pr.harness`, else `harness.roles.review_pr`, else the other model family from the fixer's. A high-confidence issue fails the check; medium and low issues are only shown.
+
+Every result is a `verifications` row, and the fixed table (`verify/table.ts`) is posted on the PR. Basset writes nothing on the PR before it, so the first verification is the PR's first comment.
+- **Pass**: `markReady`, the PR becomes `ready`, and the ticket goes to `in_review`.
+- **Fail**: one revise round if the budget allows, otherwise `needs_human`. The fixer gets the failed checks' output, never the list of what is checked.
+
+**revise** (`core/jobs/revise.ts`) checks out the PR branch at its head and runs `runRole('revise')` with `<review_comments>`: the reviewers' comments or the failed checks. The core checks the new commits (they must build on the old head; the whole PR must still meet scope), pushes to the same branch, and enqueues verify. A refusal, including `REVIEWER_DISAGREEMENT`, moves the ticket to `needs_human`. Verify's failures and reviewers' change requests share one budget, `fix.revision_rounds` (default 1), counted on `prs.revision_rounds` when a round starts (addendum 26).
+
+**sync, code-host part** (`core/jobs/sync.ts`): for each open fixer PR it calls `getStatus`.
+- **Merged**: the PR becomes `merged`, the ticket goes `in_review → merged`, and `release_hook.onMerged` runs if one is configured.
+- **Closed**: the PR becomes `closed` (audited).
+- **A new change request on an `in_review` ticket**: a revise round if the budget allows, otherwise `needs_human`. The number of change requests already acted on is kept in settings.
+
+**codehost-github** (`plugins-oss/src/codehost-github.ts`) implements `CodeHost` and the optional `CodeHostGit` transport:
+- **Auth.** GitHub App mode mints an installation token per job instance, for the one repository, with `contents` and `pull_requests` write. A fine-grained token is the fallback, and doctor warns about it.
+- **Branches.** It refuses any branch outside `basset/*`; the core checks again before every push.
+- **Ready for review** uses GraphQL's `markPullRequestReadyForReview`, because REST has no endpoint for it.
+- **Required checks** come from repository rules and from classic branch protection, either of which may be unreadable.
+- **Tests.** It passes the CodeHost contract suite against the GitHub fake (`plugins-oss/test/github-fake.ts`, exported as `@basset/plugins-oss/testing`). The fake can keep refs in a real bare repository, so the core's pushes and the fake's PRs agree.
+
+**Where commands run** (`core/commands.ts`). The target repo's commands never run on the Basset host in real jobs:
+- `SandboxCommandRunner` runs the setup phase in the role's image (`fix` or `verify`) on a network that reaches only `sandbox.registry_hosts`.
+- It runs verify's checks in the `verify` image with no egress at all.
+- Containers that share a checkout with the host run with umask 000, so the host can commit and push what they wrote.
+- `LocalCommandRunner` is for tests and `--runner local` only.
+
+**The fixer repo** (`fixtures/fixer-repo`, built by `@basset/conformance/fixer-repo`) is the repository CI and H9/H10 fix (addendum 21):
+- It holds the demo app's source without its answer key: no Playwright bug tests, no `expected.yaml`, no product context, and no comment naming a planted bug or decoy. The builder refuses to build if one remains.
+- It adds a bun unit suite that passes while the bugs are present.
+- Its bare origin is served by the GitHub fake.
+
+**CLI.** `basset prs [--state s]` lists fixer PRs with their verification status. `basset inspect pr <id>` shows the rows.
+
+**Tests.** `core/test/m6.*.test.ts` drive the real jobs against the fixer repo and the fake, with a scripted FakeHarness (its new `edits` hook plays the agent's commits). Each acceptance line has its own test:
+- per_hour and max_open_prs;
+- each of the 7 refusal codes;
+- a forbidden path, too many lines, a new dependency, a non-basset branch and harness files are never pushed;
+- a PR that deletes a test, adds a skip, or whose test passes on base is never marked ready;
+- ci pending, passed and failed; repro_gone skipped or run;
+- one revise round, then `needs_human`, from verify and from review;
+- merge;
+- review_pr off by default, and blocking only on high issues.
+
+`verify.diff.test.ts` covers every diff rule. The docker job checks the setup and verify egress.
 
 ## Notification hunting (M5)
 
@@ -232,4 +295,26 @@ These are decisions on gaps or contradictions between the design docs. The proje
     - Replays reuse the configured account in a fresh context; Basset does not provision "fresh accounts".
     - `tracker-local` is the core's own board, not a plugin; the Tracker contract runs on `tracker-github`.
     - The GitHub fixture is hand-built from GitHub's documented REST response shapes, because live recording needs a token.
-
+20. **Repo scout.** The optional M6 repo scout extends the M3 scout, which is not built (addendum 15), and no prompt for it exists. `scout.repo_scout` exists as config only; turning it on is refused. `fix.repo.workdir_setup`, `fix.test_cmd` and `fix.single_test_cmd` are what the fixer and verifier use. The M6 acceptance line "optional repo scout learns and verifies install, start and single-test commands" waits for the scout.
+21. **The repository the fixer works on, in CI and conformance.** A throwaway git repository built from `fixtures/demo-app` at test time:
+    - It leaves out the Playwright bug tests, `expected.yaml`, `playwright.config.ts`, the product context, and every comment that names a planted bug or decoy.
+    - It adds `fixtures/fixer-repo/overlay`, a bun unit suite that passes while the bugs are present.
+    - Its bare origin is on disk, served by the GitHub fake through the real `codehost-github` plugin. The same setup is used for every-PR CI and for H9/H10, where "a draft PR" means a draft PR on the fake.
+    - H9 fixes `save-500`; H10 is `annual-price-no-discount`.
+22. **codehost-github auth.** GitHub App mode is preferred: one installation token per job, for the one repository, with `contents` and `pull_requests` write, valid at most an hour. A fine-grained personal access token is the v1 fallback, and doctor warns that it is long-lived. Both the plugin and the core refuse any ref outside `basset/*`. Tests check the mint request and that non-basset refs are refused, and the GitHub fake refuses them as a repository ruleset would.
+23. **The agent commits, the core pushes.**
+    - The fixer commits on a local `basset/<ticket-id>-<slug>` branch, in a checkout with no remote.
+    - The core checks the work, then creates the branch, pushes and opens the draft PR, with a body built from the result in the template's headings. The fix schema has no field for a PR body.
+    - No code-host token enters any container, so fix and revise egress no longer include the code host. This is narrower than the design's sandbox table.
+    - verify's checks need no code-host access either (the core polls the code host), so verify has no egress. (This last point is an implementation call made in M6, not yet confirmed by the owner.)
+    - `CodeHostGit` (`gitRemote`) is an optional extension of `CodeHost` in plugin-api that gives the core the clone and push transport.
+24. **ci with no required checks** passes, with the detail "none required counts as passed".
+25. **fail_first.** For each new or changed test file (added, modified, renamed or copied) matching `fix.test_globs`, `single_test_cmd` runs once on a base checkout with all the PR's test files copied in (it must fail) and once on head (it must pass). A PR that adds or changes no test file fails the check.
+26. **One revise budget.** Verify's first failure and a reviewer's change request seen by sync both start a round while `prs.revision_rounds < fix.revision_rounds`. The round is counted when it starts. The next failure or change request moves the ticket to `needs_human`.
+27. **`repo.repro`** runs the ticket's repro against `target.base_url` and returns `present`, `gone`, `error` or `unavailable`, with its output. The config has no command to start the app locally, which the repo scout would have learned.
+    - UI tickets run their standalone script, logged in through TargetAuth.
+    - Notification tickets re-run their flow.
+    - Replay-only and AI notification tickets are `unavailable`. `repro_gone` reports them as skipped.
+28. **Setup phase.** `fix.repo.workdir_setup` runs before the agent (fix, revise) and before the checks (verify, on both clones), in the role's image, on an egress policy that allows only `sandbox.registry_hosts` (default `registry.npmjs.org:443`). The agent and the checks then run without registry access.
+29. **Harness files stay out of commits.** The adapters write `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `.basset/` (which can hold a login copy) into the workdir. In a fix or revise checkout they are added to `.git/info/exclude`, and the core refuses to push any commit that touches them. A repo's own AGENTS.md or CLAUDE.md is read into `<repo_rules>` first.
+30. **no_weakened_tests looks at test files.** The removed-assertion and added-skip rules apply to lines in files matching `fix.test_globs`; deleted and renamed test files are checked as the design says. A production comment that says "should" is not a weakened test. (An implementation call made in M6, not yet confirmed by the owner.)

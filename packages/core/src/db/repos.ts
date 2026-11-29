@@ -4,7 +4,7 @@ import { ulid } from '../ids.ts';
 import type { Db } from './index.ts';
 import type {
   AuditRow, DenylistRow, EvidenceRow, FindingRow, FingerprintRow, JobRow, MessageRow, PrRow, RouteRow, RouteSource, RouteStatus,
-  RunRow, TicketEventRow, TicketRow, VerdictRow,
+  RunRow, TicketEventRow, TicketRow, VerdictRow, VerificationRow,
 } from './rows.ts';
 
 export type ConfidenceLabelValue = 'confirmed' | 'flaky' | 'unconfirmed';
@@ -65,6 +65,16 @@ export interface Repos {
   prs: {
     get(id: string): PrRow | undefined;
     list(opts?: { state?: string }): PrRow[];
+    byTicket(ticketId: string): PrRow[];
+    insert(p: { ticketId: string; repo: string; branch: string; number: number | null; url: string | null; state: PrRow['state'];
+      changedLines: number | null; baseSha: string | null; headSha: string | null }): string;
+    update(id: string, p: Partial<Pick<PrRow, 'state' | 'number' | 'url' | 'revision_rounds' | 'changed_lines' | 'head_sha' | 'merged_at'>>): void;
+    /** PRs a person still has to look at or that are still being worked on. */
+    openCount(): number;
+  };
+  verifications: {
+    insert(v: { prId: string; headSha: string; check: string; passed: boolean; detail: string | null }): string;
+    forPr(prId: string, headSha?: string): VerificationRow[];
   };
   evidence: {
     byRun(runId: string): EvidenceRow[];
@@ -236,6 +246,34 @@ export function createRepos(db: Db): Repos {
       get: (id) => db.get<PrRow>('SELECT * FROM prs WHERE id = :id', { id }),
       list: (opts = {}) => db.all<PrRow>(
         `SELECT * FROM prs ${opts.state ? 'WHERE state = :state' : ''} ORDER BY created_at`, { state: opts.state }),
+      byTicket: (ticketId) => db.all<PrRow>('SELECT * FROM prs WHERE ticket_id = :ticketId ORDER BY created_at', { ticketId }),
+      insert(p) {
+        const id = ulid();
+        db.run(`INSERT INTO prs (id, ticket_id, repo, branch, number, url, state, changed_lines, base_sha, head_sha, created_at)
+          VALUES (:id, :ticket, :repo, :branch, :number, :url, :state, :lines, :base, :head, :at)`, {
+          id, ticket: p.ticketId, repo: p.repo, branch: p.branch, number: p.number, url: p.url, state: p.state,
+          lines: p.changedLines, base: p.baseSha, head: p.headSha, at: iso(),
+        });
+        return id;
+      },
+      update(id, p) {
+        const keys = Object.keys(p) as (keyof typeof p)[];
+        if (!keys.length) return;
+        db.run(`UPDATE prs SET ${keys.map((k) => `${k} = :${k}`).join(', ')} WHERE id = :id`, { id, ...p });
+      },
+      openCount: () => db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM prs WHERE state IN ('draft','verifying','ready','changes_requested')`)?.n ?? 0,
+    },
+    verifications: {
+      insert(v) {
+        const id = ulid();
+        db.run(`INSERT INTO verifications (id, pr_id, head_sha, check_name, passed, detail, created_at)
+          VALUES (:id, :pr, :sha, :check, :passed, :detail, :at)`, {
+          id, pr: v.prId, sha: v.headSha, check: v.check, passed: v.passed ? 1 : 0, detail: v.detail, at: iso() });
+        return id;
+      },
+      forPr: (prId, headSha) => db.all<VerificationRow>(
+        `SELECT * FROM verifications WHERE pr_id = :prId ${headSha ? 'AND head_sha = :headSha' : ''} ORDER BY created_at, id`, { prId, headSha }),
     },
     evidence: {
       byRun: (runId) => db.all<EvidenceRow>('SELECT * FROM evidence WHERE run_id = :runId ORDER BY created_at', { runId }),
