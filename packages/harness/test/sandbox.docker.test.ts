@@ -75,7 +75,7 @@ describe.skipIf(!enabled)('docker sandbox egress', () => {
     // Files the container writes stay writable by the host, which commits and pushes them.
     const w = await run('verify', `id -u; touch ${cwd}/made-in-sandbox; stat -c %a ${cwd}/made-in-sandbox`);
     expect(w.output.split('\n')).toEqual(['10001', '666']);
-    await cmds.teardown();
+    // No teardown here: it removes every Basset network, including the one the shared sandbox uses (afterAll cleans up).
   }, 300_000);
 
   it('runs as non-root with a read-only root filesystem and a writable workdir', async () => {
