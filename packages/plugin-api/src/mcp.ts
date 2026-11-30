@@ -16,6 +16,8 @@ export const MCP_TOOLS: readonly ToolDef[] = [
   { name: 'browser.press', roles: BROWSER_ROLES },
   { name: 'browser.snapshot', roles: BROWSER_ROLES },
   { name: 'browser.signals', roles: BROWSER_ROLES },
+  // The account scout's long wait for an asynchronous account generator (design addendum 49).
+  { name: 'browser.wait_until', roles: ['scout'] },
   { name: 'evidence.capture', roles: ['scout', 'crawl_ui', 'crawl_notify'] },   // "crawlers", and the scout
   { name: 'sink.messages', roles: ['scout', 'crawl_notify'] },
   { name: 'board.get_ticket', roles: ['classify', 'fix', 'revise'] },

@@ -21,10 +21,13 @@ import { PluginRegistry } from './plugins.ts';
 import { templatePath } from './routes.ts';
 import { Facts, parseFactValue } from './facts.ts';
 import { AUTH_RECIPE, authRef } from './scout/recipe.ts';
-import { PlaceholderError, isPlaceholder, placeholdersIn, substitute } from './scout/placeholders.ts';
+import { PlaceholderError, fillSelector, isPlaceholder, placeholdersIn, substitute, type NewAccountValues } from './scout/placeholders.ts';
 import { createRedactor } from './log.ts';
 import { notifySinks } from './jobs/crawl-notify.ts';
 import { assertSessionDirSafe, clearSessions, loadSession, saveSession, sessionReuse, withLoginLock } from './auth/sessions.ts';
+import { provisionedTestAccount } from './accounts/provision.ts';
+import { waitUntil } from './accounts/steps.ts';
+import { newAccountAsTestAccount } from './accounts/values.ts';
 
 const registries = new WeakMap<BassetConfig, Promise<PluginRegistry>>();
 
@@ -67,11 +70,17 @@ export function evidenceWriter(ctx: CoreContext, store: EvidenceStore, runId: st
   };
 }
 
+/**
+ * A configured account (target.accounts), or with target.account_creation on, an account Basset
+ * created (provisioned_accounts plus its 0600 secret file). Configured accounts win.
+ */
 export function accountFor(ctx: CoreContext, id?: string | null): TestAccount {
   const accts = ctx.config.target.accounts;
   const a = id ? accts.find((x) => x.id === id) : accts[0];
-  if (!a) throw new Error(`no test account '${id}' in target.accounts`);
-  return a;
+  if (a) return a;
+  const p = id && ctx.config.target.account_creation.enabled ? provisionedTestAccount(ctx, id) : null;
+  if (!p) throw new Error(`no test account '${id}' in target.accounts${ctx.config.target.account_creation.enabled ? ' or among the live accounts Basset created' : ''}`);
+  return p;
 }
 
 export interface BrowserJob {
@@ -106,6 +115,47 @@ export interface BrowserJobOptions {
   scout?: boolean;
   /** Apply verified interruption and readiness facts (default true; off for the scout, which learns them). */
   environment?: boolean;
+  /** The account to use, instead of looking accountId up (a created account being verified). */
+  account?: TestAccount;
+  /**
+   * The account scout's browser (design addendum 49): browser.type fills {{new.*}} from these
+   * values, browser.wait_until answers, and snapshots blank password-like cells first.
+   * `onCreating` runs once, the first time a {{new.*}} value is typed (the account may now exist).
+   */
+  accountScout?: { role: string; values: NewAccountValues; onCreating?: () => void };
+  /** Store no evidence at all (replays of creation and retire recipes: no model, nothing to cite). */
+  noEvidence?: boolean;
+  /** Retire replay only: the Guard keeps the allowlist and denied routes but not denied selectors (the step runner checks them). */
+  allowDeniedSelectors?: boolean;
+}
+
+/** Blanks the text of table cells whose column header looks like a password, secret, token or PIN (buttons stay). */
+async function maskSecretCells(page: JobContext['page']): Promise<void> {
+  await page.evaluate(() => {
+    const re = /pass(word)?|secret|token|pin/i;
+    for (const table of Array.from(document.querySelectorAll('table'))) {
+      const head = table.querySelector('thead tr') ?? table.querySelector('tr');
+      if (!head) continue;
+      const cols = Array.from(head.children).map((h, i) => (re.test(h.textContent ?? '') ? i : -1)).filter((i) => i >= 0);
+      if (!cols.length) continue;
+      for (const row of Array.from(table.querySelectorAll('tr'))) {
+        if (row === head) continue;
+        for (const c of cols) {
+          const cell = row.children[c];
+          if (!cell) continue;
+          const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+          const nodes: Text[] = [];
+          for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+          for (const t of nodes) if (!t.parentElement?.closest('button, a, [role=button]') && t.data.trim()) t.data = '[masked]';
+        }
+      }
+    }
+  }).catch(() => {});
+}
+
+/** Drops value="..." from password inputs in a DOM string. */
+export function maskPasswordInputs(dom: string): string {
+  return dom.replace(/<input\b[^>]*>/gi, (tag) => (/type\s*=\s*["']?password/i.test(tag) ? tag.replace(/\svalue\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '') : tag));
 }
 
 /** The TargetAuth plugin for this deployment (the configured one, else auth-recipe). */
@@ -178,9 +228,13 @@ export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Pr
   const t = ctx.config.target;
   const store = await plugins.create('evidence', ctx.config.evidence.plugin, ctx.config.evidence.options);
   const auth = await targetAuth(ctx);
-  const evidence = evidenceWriter(ctx, store, o.runId);
-  const account = accountFor(ctx, o.accountId);
-  const guard = guardFor(ctx, o.actor);
+  let discarded = 0;
+  const evidence: EvidenceWriter = o.noEvidence ? { save: async () => `discarded-${++discarded}` } : evidenceWriter(ctx, store, o.runId);
+  const account = o.account ?? accountFor(ctx, o.accountId);
+  const strict = guardFor(ctx, o.actor);
+  const guard = o.allowDeniedSelectors ? new Guard({ ...strict.rules, deniedSelectors: [] }, (e) => {
+    ctx.db.repos.audit.insert({ actor: o.actor, action: 'browser.refused', subject: e.target, detail: e });
+  }) : strict;
   const browser = await launchBrowser();
   let job: JobContext;
   try {
@@ -216,16 +270,26 @@ export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Pr
   const since = new Date();
   const sinks = o.scout ? await notifySinks(ctx).catch(() => null) : null;
   const redact = createRedactor(ctx.secrets ?? []);
+  const as = o.accountScout;
+  // {{sink.*}} reads the new account's address while the account scout creates one.
+  const sinkAccount = as ? newAccountAsTestAccount(as.role, as.values) : account;
+  let creating = false;
   // The scout types placeholders; the real value is filled here and never recorded or shown.
   const typeFor = async (selector: string, text: string) => {
     if (!o.scout || !placeholdersIn(text).length) return session.type(selector, text);
     try {
-      const real = await substitute(text, { account, sinks, since, allowedHosts: t.allowed_hosts });
-      return await session.type(selector, real, { record: text });
+      const real = await substitute(text, { account: sinkAccount, newAccount: as?.values ?? null, sinks, since, allowedHosts: t.allowed_hosts });
+      if (as && !creating && placeholdersIn(text).some((n) => n.startsWith('new.'))) { creating = true; as.onCreating?.(); }
+      return await session.type(labelled(selector), real, { record: text });
     } catch (e) {
       if (e instanceof PlaceholderError) throw new ToolRefusal('placeholder', e.message);
       throw e;
     }
+  };
+  // The account scout may point at the new account's row by {{new.label}} (a non-secret tag).
+  const labelled = (selector: string) => {
+    if (!as || !placeholdersIn(selector).length) return selector;
+    try { return fillSelector(selector, { label: as.values.label }); } catch (e) { throw new ToolRefusal('placeholder', (e as Error).message); }
   };
   const typeArgOk = (text: string) => !o.scout || !text.length || isPlaceholder(text) || !placeholdersIn(text).length;
   const refusals = <A extends unknown[], R>(fn: (...a: A) => Promise<R>) => async (...a: A): Promise<R> => {
@@ -238,7 +302,7 @@ export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Pr
     browser, job, guard, hub, session, evidence, account, auth,
     handlers: () => ({
       'browser.navigate': refusals((a) => session.navigate(String(a.path))),
-      'browser.click': refusals((a) => session.click(String(a.selector))),
+      'browser.click': refusals((a) => session.click(labelled(String(a.selector)))),
       'browser.type': refusals(async (a) => {
         const text = String(a.text);
         if (!typeArgOk(text)) throw new ToolRefusal('placeholder', 'type a placeholder on its own, e.g. {{account.password}}');
@@ -247,11 +311,33 @@ export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Pr
       'browser.select': refusals((a) => session.select(String(a.selector), a.values as string[])),
       'browser.press': refusals((a) => session.press(String(a.key))),
       'browser.snapshot': async () => {
+        if (as) await maskSecretCells(job.page);
         const s = await session.snapshot();
-        return o.scout ? { ...s, dom: redact(s.dom) } : s;
+        return o.scout ? { ...s, dom: redact(as ? maskPasswordInputs(s.dom) : s.dom) } : s;
       },
       'browser.signals': () => session.signals(),
-      'evidence.capture': (a) => session.capture(String(a.label)),
+      'evidence.capture': async (a) => {
+        if (as) await maskSecretCells(job.page);
+        return session.capture(String(a.label));
+      },
+      ...(as ? {
+        // The account scout's long wait for an asynchronous generator: polled here, capped by code.
+        'browser.wait_until': async (a: Record<string, unknown>) => {
+          const cap = ctx.config.target.account_creation.populate_timeout_s;
+          let selector: string;
+          try { selector = fillSelector(String(a.selector), { label: as.values.label }); } catch (e) {
+            throw new ToolRefusal('placeholder', (e as Error).message);
+          }
+          const timeoutS = Math.min(cap, a.timeout_s === undefined ? cap : Number(a.timeout_s));
+          const every = a.reload_every_s === undefined ? null : Number(a.reload_every_s);
+          const r = await waitUntil({
+            visible: () => job.page.locator(selector).first().isVisible(),
+            reload: async () => { await job.page.reload({ waitUntil: 'domcontentloaded' }); },
+            timeoutMs: timeoutS * 1000, reloadEveryMs: every ? every * 1000 : null, now: () => Date.now(),
+          });
+          return { appeared: r.appeared, waited_s: Math.round(r.waitedMs / 1000), reloads: r.reloads, timeout_s: timeoutS };
+        },
+      } : {}),
     }),
     async close() {
       await hub.close();

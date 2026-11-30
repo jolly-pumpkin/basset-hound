@@ -6,6 +6,7 @@
 import { runProbe } from '../scout/probe.ts';
 import { runRepoScout } from '../scout/repo.ts';
 import { runScout } from '../scout/run.ts';
+import { runAccountScout } from '../accounts/verify.ts';
 import { notify } from '../notifier.ts';
 import { JobFailure, type JobHandler } from './types.ts';
 
@@ -19,6 +20,13 @@ export const scoutRefreshHandler: JobHandler = {
     const role = job.subject ?? (ctx.params.role as string | undefined);
     if (!role) throw new JobFailure('scout.refresh needs an account role (subject)');
     const reason = (ctx.params.reason as string | undefined) ?? 'refresh';
+    if (ctx.params.accounts === true) {
+      // Account creation only (design addendum 49): the login scout is not rerun and no crawler pauses.
+      // A refreshed recipe replaces the active one only if it verifies; a new retire recipe waits for a person.
+      const s = await runAccountScout(ctx, role, { reason });
+      return { outcome: s.createActive ? 'done' : 'nothing_found',
+        summary: `account creation for ${role} (${reason}): ${s.createActive ? 'recipe verified and active' : `not active (${s.createDetail ?? s.outcome})`}${s.retire ? `; retire recipe proposed (${s.retire.passed ? 'replayed cleanly' : 'did not verify'})` : ''}` };
+    }
     const probe = await runProbe(ctx, { sandbox: ctx.commands?.kind === 'docker', only: ['harness', 'mcp', 'browser', 'sinks'] });
     if (probe.failed.length) {
       const text = `scout.refresh for ${role}: the capability probe failed: ${probe.failed.map((c) => `${c.name}: ${c.detail}`).join('; ')}`;

@@ -13,9 +13,32 @@ const TOKEN_PATTERNS: RegExp[] = [
 
 export const REDACTED = '[REDACTED]';
 
+// Secrets learned while running, not loaded from config: the values generated for, or captured
+// from, a test account Basset creates (design addendum 49). Every redactor, including ones made
+// before the value existed (the logger, Facts), masks them from the moment they are added.
+const RUNTIME_SECRETS = new Set<string>();
+
+/** Adds a value every redactor masks from now on (process-wide). Values shorter than 4 chars are ignored. */
+export function addRuntimeSecret(value: string | null | undefined): void {
+  if (value && value.length >= 4) RUNTIME_SECRETS.add(value);
+}
+
+/** Runtime secrets currently masked (tests). */
+export function runtimeSecrets(): readonly string[] { return [...RUNTIME_SECRETS]; }
+
 export function createRedactor(secrets: readonly string[]): (s: string) => string {
-  const literal = [...new Set(secrets)].filter((s) => s.length >= 4).sort((a, b) => b.length - a.length);
+  const fixed = [...new Set(secrets)].filter((s) => s.length >= 4);
+  let cachedSize = -1;
+  let literal: string[] = [];
+  const current = () => {
+    if (cachedSize !== RUNTIME_SECRETS.size) {
+      cachedSize = RUNTIME_SECRETS.size;
+      literal = [...new Set([...fixed, ...RUNTIME_SECRETS])].sort((a, b) => b.length - a.length);
+    }
+    return literal;
+  };
   return (input: string) => {
+    const literal = current();
     let out = input;
     for (const s of literal) out = out.split(s).join(REDACTED);
     // JSON-escaped forms of secrets (quotes, backslashes) also get masked.

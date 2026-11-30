@@ -12,7 +12,7 @@ import { ulid } from './ids.ts';
 import { createRedactor } from './log.ts';
 
 export const FACT_KINDS = ['capability', 'login_recipe', 'logged_in_check', 'interruption', 'readiness',
-  'notification', 'quirk', 'repo_setup'] as const;
+  'notification', 'quirk', 'repo_setup', 'account_recipe', 'retire_recipe'] as const;
 export type FactKind = (typeof FACT_KINDS)[number];
 export type FactStatus = 'proposed' | 'active' | 'superseded' | 'rejected';
 

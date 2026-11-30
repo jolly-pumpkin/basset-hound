@@ -4,7 +4,7 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { z } from 'zod';
 import { ConfigError } from '../errors.ts';
-import { configSchema, type BassetConfig } from './schema.ts';
+import { configSchema, configWarnings, type BassetConfig } from './schema.ts';
 
 const ENV_REF = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
 const SECRET_KEY = /token|password|key/i;
@@ -15,6 +15,8 @@ export interface LoadedConfig {
   dir: string;
   /** Values of every resolved ${ENV} reference, for log and evidence redaction. */
   secrets: string[];
+  /** Load-time warnings to print (configWarnings). */
+  warnings: string[];
 }
 
 /** Paths of keys that look secret but hold a literal instead of a ${ENV} reference. */
@@ -93,7 +95,7 @@ export function loadConfig(path: string, env: Record<string, string | undefined>
   for (const k of ['what_good_looks_like', 'known_quirks', 'needs_design_call'] as const) {
     if (pc[k]) pc[k] = rel(pc[k]!);
   }
-  return { config, path: abs, dir, secrets };
+  return { config, path: abs, dir, secrets, warnings: configWarnings(config) };
 }
 
 /** Refuses to run against a production host unless allow_production is set. */

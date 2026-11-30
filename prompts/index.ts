@@ -14,6 +14,7 @@ import * as fix from './fix.schema.ts';
 import * as reviewPr from './review_pr.schema.ts';
 import * as revise from './revise.schema.ts';
 import * as scout from './scout.schema.ts';
+import * as scoutAccount from './scout.account.schema.ts';
 import * as scoutRepo from './scout.repo.schema.ts';
 import * as scoutTools from './scout.tools.schema.ts';
 
@@ -26,6 +27,8 @@ export type { ExploreResult } from './explore.schema.ts';
 export type { FixResult } from './fix.schema.ts';
 export type { ReviewPrResult } from './review_pr.schema.ts';
 export type { ScoutResult } from './scout.schema.ts';
+export type { ScoutAccountResult } from './scout.account.schema.ts';
+export { CAPTURE_FIELDS as SCOUT_CAPTURE_FIELDS } from './scout.account.schema.ts';
 export type { ScoutRepoResult } from './scout.repo.schema.ts';
 export type { ScoutToolsResult } from './scout.tools.schema.ts';
 export { RECIPE_ACTIONS as SCOUT_RECIPE_ACTIONS } from './scout.schema.ts';
@@ -38,7 +41,7 @@ export type PromptRole = (typeof PROMPT_ROLES)[number];
  * Sub-templates: extra prompts a role runs besides its main one. `classify.confirm` is the
  * finding judge, run as a classify-role call (design addendum 8).
  */
-export const SUB_TEMPLATES = { 'classify.confirm': 'classify', 'scout.repo': 'scout', 'scout.tools': 'scout' } as const satisfies Record<string, PromptRole>;
+export const SUB_TEMPLATES = { 'classify.confirm': 'classify', 'scout.repo': 'scout', 'scout.tools': 'scout', 'scout.account': 'scout' } as const satisfies Record<string, PromptRole>;
 export type SubTemplate = keyof typeof SUB_TEMPLATES;
 export type PromptTemplate = PromptRole | SubTemplate;
 export const PROMPT_TEMPLATES: readonly PromptTemplate[] = [...PROMPT_ROLES, ...(Object.keys(SUB_TEMPLATES) as SubTemplate[])];
@@ -46,6 +49,7 @@ export const PROMPT_TEMPLATES: readonly PromptTemplate[] = [...PROMPT_ROLES, ...
 const MODULES = {
   explore, crawl_ui: crawlUi, crawl_notify: crawlNotify, classify, fix, revise, review_pr: reviewPr,
   'classify.confirm': classifyConfirm, scout, 'scout.repo': scoutRepo, 'scout.tools': scoutTools,
+  'scout.account': scoutAccount,
 } as const;
 
 export function isPromptTemplate(t: string): t is PromptTemplate {

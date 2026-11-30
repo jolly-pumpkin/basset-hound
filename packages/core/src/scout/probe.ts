@@ -117,7 +117,9 @@ export async function runProbe(ctx: JobContext, o: ProbeOptions = {}): Promise<P
             slots: { job_json: JSON.stringify({ job_id: ctx.job.id, harness: name, expected_tools: expected }) } }));
           const seen = (res.envelope?.result as ScoutToolsResult | null)?.tools ?? [];
           const norm = (t: string) => t.replace(/^mcp__[^_]+__/, '').replace(/^basset[._]/, '').replace(/_/g, '.');
-          const missing = expected.filter((t) => !seen.some((s) => norm(s) === t || s === t));
+          // Wire names turn every dot into an underscore, so compare those too (browser_wait_until).
+          const wire = (t: string) => t.replace(/^mcp__[^_]+__/, '').replace(/^basset[._]/, '');
+          const missing = expected.filter((t) => !seen.some((s) => norm(s) === t || s === t || wire(s) === t.replace(/\./g, '_')));
           v.tools = seen;
           v.missing_tools = missing;
           if (res.outcome !== 'done' || missing.length) {

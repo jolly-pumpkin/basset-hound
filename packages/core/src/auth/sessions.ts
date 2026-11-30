@@ -58,7 +58,8 @@ const inside = (child: string, parent: string) => {
  * store, or the scout's notes. Only checked when reuse is on.
  */
 export function assertSessionDirSafe(config: BassetConfig, baseDir: string): void {
-  if (!config.target.session.reuse) return;
+  // The dir also holds created accounts' secrets (design addendum 49), so it is checked then too.
+  if (!config.target.session.reuse && !config.target.account_creation.enabled) return;
   const dir = sessionDir(config, baseDir);
   const banned: [string, string][] = [
     [join(dataDir(config), 'work'), 'harness workdirs'],
@@ -76,7 +77,7 @@ export function assertSessionDirSafe(config: BassetConfig, baseDir: string): voi
 }
 
 /** Creates the dir 0700, or refuses one that already exists and is group- or world-accessible. */
-function ensureDir(dir: string): void {
+export function ensureDir(dir: string): void {
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true, mode: DIR_MODE });
     return;

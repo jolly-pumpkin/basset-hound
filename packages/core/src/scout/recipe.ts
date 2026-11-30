@@ -33,7 +33,9 @@ export interface RecipeValue {
  */
 export function syncRecipes(db: Db, config: BassetConfig, onChanged?: (role: string) => void): string[] {
   const facts = new Facts(db);
-  const roles = [...new Set(config.target.accounts.map((a) => a.role))];
+  // Roles Basset creates accounts for log in through auth-recipe too (design addendum 49).
+  const created = config.target.account_creation.enabled ? config.target.account_creation.roles : [];
+  const roles = [...new Set([...config.target.accounts.map((a) => a.role), ...created])];
   const written: string[] = [];
   for (const role of roles) {
     const recipe = facts.activeOne('login_recipe', role, 'login');
