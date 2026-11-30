@@ -3,7 +3,7 @@
 // and the harness is a FakeHarness, so each check can be broken on purpose and its fix-it line checked.
 import { afterEach, describe, expect, it } from 'vitest';
 import { doneEnvelope, FakeHarness, HarnessRegistry, type FakeScript } from '@basset/harness';
-import { toolsForRole, type MessageSink } from '@basset/plugin-api';
+import { toolsForRole, type HarnessAdapter, type MessageSink } from '@basset/plugin-api';
 import {
   assertNoSecret, Facts, runProbe, type CoreContext, type JobContext, type ProbeCheck, type ProbeDeps, type ProbeOptions,
 } from '../src/index.ts';
@@ -17,9 +17,10 @@ const PHONE = '+15005550006';
 const SCOUT_TOOLS = toolsForRole('scout');
 
 /** A FakeHarness whose health() is scripted too. */
-class FakeCli extends FakeHarness {
-  constructor(script: FakeScript, private readonly healthy: { ok: boolean; version?: string; detail?: string } = { ok: true, version: 'fake 1.0' }) { super(script); }
-  override async health() { return this.healthy; }
+function fakeCli(script: FakeScript, healthy: Awaited<ReturnType<HarnessAdapter['health']>> = { ok: true, version: 'fake 1.0' }): FakeHarness {
+  const h = new FakeHarness(script);
+  (h as { health: HarnessAdapter['health'] }).health = async () => healthy;
+  return h;
 }
 
 const listing = (tools: string[]): FakeScript => (spec) => ({ envelope: doneEnvelope(spec, { tools }) });
@@ -27,7 +28,7 @@ const listing = (tools: string[]): FakeScript => (spec) => ({ envelope: doneEnve
 function jobCtx(o: { config?: Record<string, unknown>; harness?: FakeHarness; mcp?: CoreContext['mcp'] } = {}): JobContext {
   const c = testContext({ harness: { default: 'fake' }, ...o.config });
   cleanups.push(c.cleanup);
-  const harness = o.harness ?? new FakeCli(listing(SCOUT_TOOLS));
+  const harness = o.harness ?? fakeCli(listing(SCOUT_TOOLS));
   const { job } = c.queue.enqueue({ kind: 'scout.refresh', dedupeKey: `probe:${Math.random()}`, createdBy: 'test' });
   return { ...c, harnesses: new HarnessRegistry().register(harness), secrets: [testEnv.T_PASS], mcp: o.mcp,
     job, params: {}, actor: `job:${job.id}`, signal: new AbortController().signal };
@@ -75,7 +76,7 @@ const notifyConfig = (sinkIds: { email?: string; sms?: string }) => ({
 
 describe('capability probe: harness', () => {
   it('fails when health() is not ok, with a fix that names the CLI', async () => {
-    const ctx = jobCtx({ harness: new FakeCli(listing(SCOUT_TOOLS), { ok: false, detail: 'not signed in' }) });
+    const ctx = jobCtx({ harness: fakeCli(listing(SCOUT_TOOLS), { ok: false, detail: 'not signed in' }) });
     const r = await probe(ctx, { only: ['harness'] });
     const c = named(r, 'harness fake')!;
     expect(c).toMatchObject({ ok: false, detail: 'not signed in' });
@@ -85,7 +86,7 @@ describe('capability probe: harness', () => {
 
   it('fails when the tool listing is missing an expected tool, and names it', async () => {
     const missing = SCOUT_TOOLS[SCOUT_TOOLS.length - 1]!;
-    const ctx = jobCtx({ harness: new FakeCli(listing(SCOUT_TOOLS.filter((t) => t !== missing))) });
+    const ctx = jobCtx({ harness: fakeCli(listing(SCOUT_TOOLS.filter((t) => t !== missing))) });
     const r = await probe(ctx, { only: ['harness'] });
     const c = named(r, 'harness fake tools')!;
     expect(c.ok).toBe(false);
@@ -94,20 +95,20 @@ describe('capability probe: harness', () => {
   });
 
   it('accepts MCP-prefixed tool names (passing listing stays unchanged)', async () => {
-    const ctx = jobCtx({ harness: new FakeCli(listing(SCOUT_TOOLS.map((t) => `mcp__basset__${t.replace(/\./g, '_')}`))) });
+    const ctx = jobCtx({ harness: fakeCli(listing(SCOUT_TOOLS.map((t) => `mcp__basset__${t.replace(/\./g, '_')}`))) });
     const r = await probe(ctx, { only: ['harness'] });
     expect(named(r, 'harness fake')).toMatchObject({ ok: true, detail: 'fake 1.0, signed in, schema enforced' });
   });
 
   it('fails when the tool-listing run ends failed, with the outcome in detail', async () => {
-    const ctx = jobCtx({ harness: new FakeCli(() => ({ envelope: null, exit: 'crash' })) });
+    const ctx = jobCtx({ harness: fakeCli(() => ({ envelope: null, exit: 'crashed' })) });
     const r = await probe(ctx, { only: ['harness'] });
     expect(named(r, 'harness fake tools')).toMatchObject({ ok: false, detail: 'the tool-listing run ended failed' });
   });
 
   it('fails when the tool-listing run times out (harness.timeout_s.scout), with the outcome in detail', async () => {
     const ctx = jobCtx({ config: { harness: { default: 'fake', timeout_s: { scout: 1 } } },
-      harness: new FakeCli(() => ({ delayMs: 60_000, envelope: null })) });
+      harness: fakeCli(() => ({ delayMs: 60_000, envelope: null })) });
     const t0 = Date.now();
     const r = await probe(ctx, { only: ['harness'] });
     const c = named(r, 'harness fake tools')!;
@@ -285,7 +286,7 @@ describe('capability probe: repo and sandbox', () => {
 
 describe('capability probe: facts', () => {
   it('records exactly one active capability fact per check, pass or fail; a second run supersedes', async () => {
-    const ctx = jobCtx({ harness: new FakeCli(listing(SCOUT_TOOLS), { ok: false, detail: 'not signed in' }) });
+    const ctx = jobCtx({ harness: fakeCli(listing(SCOUT_TOOLS), { ok: false, detail: 'not signed in' }) });
     const facts = new Facts(ctx.db, []);
     const first = await probe(ctx);
     expect(first.checks.map((c) => [c.name, c.ok])).toEqual([['harness fake', false], ['browser', true]]);
@@ -301,7 +302,7 @@ describe('capability probe: facts', () => {
 
   it('never stores or prints a loaded secret, even when a check echoes one', async () => {
     const ctx = jobCtx({ config: { fix: { repo: { url: 'https://github.com/example-org/demo' }, test_cmd: 'bun test', single_test_cmd: 'bun test {file}' }, code_host: { plugin: 'codehost-fake', options: {} } },
-      harness: new FakeCli(listing(SCOUT_TOOLS), { ok: false, detail: `auth failed for ${testEnv.T_PASS}` }) });
+      harness: fakeCli(listing(SCOUT_TOOLS), { ok: false, detail: `auth failed for ${testEnv.T_PASS}` }) });
     const r = await probe(ctx, { deps: deps({ codeHostFor: async () => { throw new Error(`clone https://x:${testEnv.T_PASS}@example.test failed`); } }) });
     expect(r.failed.map((c) => c.name)).toEqual(['harness fake', 'repo']);
     expect(JSON.stringify(r)).not.toContain(testEnv.T_PASS);
