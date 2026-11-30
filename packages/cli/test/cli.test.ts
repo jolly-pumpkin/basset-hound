@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
-import { Board, openDb } from '@basset/core';
+import { FakeHarness, HarnessRegistry } from '@basset/harness';
+import { Board, createContext, openDb, type ProbeOptions } from '@basset/core';
 import { main, type Io } from '../src/index.ts';
 
 const BIN = fileURLToPath(new URL('../src/bin.ts', import.meta.url));
@@ -280,5 +281,74 @@ describe('basset CLI', () => {
     const r = await main(['--config', noAuth, 'init', '--no-scout', '--no-explore'], { io: { out: () => {}, err: () => {} } });
     expect(r).toBe(1);
     expect((await cli('scout', '--role', 'nobody')).err).toMatch(/no test account has role nobody/);
+  });
+});
+
+describe('basset CLI: a failing capability probe', () => {
+  let pdir: string;
+  let pcfg: string;
+  // An unhealthy harness and offline probe deps: no harness CLI, no browser, no network, no Docker.
+  const unhealthy = () => {
+    const h = new FakeHarness();
+    (h as { health: FakeHarness['health'] }).health = async () => ({ ok: false, detail: 'not signed in' }) as never;
+    return h;
+  };
+  const probe: ProbeOptions['deps'] = {
+    launchBrowser: async () => ({ newPage: async () => ({ goto: async () => ({ status: () => 200 }) }), close: async () => {} }),
+    lookup: async () => ({}),
+    sandbox: () => ({ exec: async () => ({ output: 'blocked' }) }),
+  };
+  const run = async (...args: string[]) => {
+    let out = ''; let err = '';
+    Object.assign(process.env, ENV);
+    const code = await main(['--config', pcfg, ...args], {
+      io: { out: (s) => { out += s + '\n'; }, err: (s) => { err += s + '\n'; } },
+      context: (loaded) => ({ ...createContext(loaded.config, { secrets: loaded.secrets, baseDir: loaded.dir, runner: 'local',
+        harnesses: new HarnessRegistry().register(unhealthy()) }), mcp: undefined }),
+      probe,
+    });
+    return { code, out, err };
+  };
+  const rows = () => {
+    const db = openDb(join(pdir, 'basset.db'));
+    try {
+      return {
+        scoutRuns: db.all<{ n: number }>("SELECT COUNT(*) AS n FROM runs WHERE role = 'scout'")[0]!.n,
+        refresh: db.all<{ state: string; error: string | null }>("SELECT state, error FROM jobs WHERE kind = 'scout.refresh' ORDER BY created_at DESC, rowid DESC LIMIT 1")[0],
+      };
+    } finally { db.close(); }
+  };
+
+  beforeAll(() => {
+    pdir = mkdtempSync(join(tmpdir(), 'basset-cli-probe-'));
+    pcfg = join(pdir, 'basset.yaml');
+    writeFileSync(pcfg, stringify(rawConfig({ harness: { default: 'fake' } })));
+  });
+  afterAll(() => rmSync(pdir, { recursive: true, force: true }));
+
+  it('scout --probe-only exits 1 with the FAIL and fix lines, runs no scout, and fails the scout.refresh job', async () => {
+    const r = await run('scout', '--probe-only');
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/probe {4}FAIL harness fake: not signed in\n {9}fix: install the fake CLI/);
+    expect(r.err).toMatch(/probe {4}ok {3}browser/);
+    expect(rows()).toEqual({ scoutRuns: 0, refresh: { state: 'failed', error: 'capability probe failed' } });
+  });
+
+  it('init --no-explore --no-review exits 1 the same way and starts no scout run', async () => {
+    const r = await run('init', '--no-explore', '--no-review');
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/FAIL harness fake: not signed in\n {9}fix: install the fake CLI/);
+    expect(r.out).not.toMatch(/scout {4}member/);
+    expect(rows()).toEqual({ scoutRuns: 0, refresh: { state: 'failed', error: 'capability probe failed' } });
+  });
+
+  it('scout --probe-only --json prints { checks, failed } with name, ok, detail and fix', async () => {
+    const r = await run('--json', 'scout', '--probe-only');
+    expect(r.code).toBe(1);
+    const j = JSON.parse(r.out);
+    expect(Object.keys(j)).toEqual(['checks', 'failed']);
+    expect(j.failed).toEqual([{ name: 'harness fake', ok: false, detail: 'not signed in',
+      fix: 'install the fake CLI and sign in with its own login (see docs/harness.md)' }]);
+    expect(j.checks).toContainEqual({ name: 'browser', ok: true, detail: 'Chromium loads http://localhost:3100 (200)', fix: null });
   });
 });
