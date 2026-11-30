@@ -4,7 +4,7 @@ import { userInfo } from 'node:os';
 import { Command, CommanderError } from 'commander';
 import {
   assertSafeTarget, authRef, BassetError, configJsonSchema, createContext, CRAWL_MODES, defaultRegistry, deploymentSlots, discover, doctor, formatMetrics,
-  metrics, parseSince, pluginsFor, runProbe, runScout, runRepoScout, notesFor, importNotes, writeNotes, type ScoutSummary, type JobContext,
+  metrics, parseSince, pluginsFor, runProbe, runScout, runRepoScout, notesFor, importNotes, writeNotes, type ScoutSummary, type JobContext, type ProbeCheck, type ProbeOptions, type ProbeResult,
   JobFailedError, loadConfig, PausedError, renderPrompt, startDaemon, tick, UserError, WorkerPool,
   type CoreContext, type JobRow, type JobRegistry, type LoadedConfig,
 } from '@basset/core';
@@ -55,6 +55,14 @@ export interface ProgramDeps {
   registry?: () => JobRegistry;
   /** Override context creation (tests). */
   context?: (loaded: LoadedConfig) => CoreContext;
+  /** Replace the capability probe's outside calls (tests): browser, DNS, HTTP, git, Docker. */
+  probe?: ProbeOptions['deps'];
+}
+
+/** The probe as `--json` prints it: every check, and the failed ones, with name, ok, detail and fix. */
+function probeJson(p: ProbeResult) {
+  const row = (c: ProbeCheck) => ({ name: c.name, ok: c.ok, detail: c.detail, fix: c.fix ?? null });
+  return { checks: p.checks.map(row), failed: p.failed.map(row) };
 }
 
 export function buildProgram(deps: ProgramDeps = {}): Command {
@@ -101,10 +109,11 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     const lines: string[] = [];
     const { jc, finish } = cliJob(ctx, 'scout.refresh', o.roles.length === 1 ? o.roles[0]! : null);
     try {
-      const probe = await runProbe(jc, { sandbox: o.sandbox });
+      const probe = await runProbe(jc, { sandbox: o.sandbox, ...(deps.probe ? { deps: deps.probe } : {}) });
       for (const c of probe.checks) lines.push(`probe    ${c.ok ? 'ok  ' : 'FAIL'} ${c.name}: ${c.detail}${c.ok || !c.fix ? '' : `\n         fix: ${c.fix}`}`);
       if (probe.failed.length) {
         finish(new Error('capability probe failed'));
+        if (g().json) io.out(JSON.stringify(probeJson(probe), null, 2));
         throw new UserError(`the capability probe failed; nothing later runs on a broken setup:\n${lines.join('\n')}`);
       }
       const summaries: ScoutSummary[] = [];
@@ -208,7 +217,7 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
       const all = [...new Set(ctx.config.target.accounts.map((a) => a.role))];
       if (opts.role && !all.includes(opts.role)) throw new UserError(`no test account has role ${opts.role} (roles: ${all.join(', ')})`);
       const s = await scoutAll(ctx, { roles: opts.role ? [opts.role] : all, probeOnly: opts.probeOnly, repo: opts.repo, reason: 'manual', sandbox: opts.runner === 'docker' });
-      emit({ probe: s.probe, scout: s.summaries }, () => s.lines.join('\n'));
+      emit(opts.probeOnly ? probeJson(s.probe) : { probe: s.probe, scout: s.summaries }, () => s.lines.join('\n'));
     }, { runner: opts.runner as 'docker' | 'local' }));
 
   const notes = program.command('notes').description('The scout\'s notes (.basset/notes/) and facts');

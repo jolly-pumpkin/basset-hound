@@ -135,6 +135,8 @@ The scout learns how to work with a deployment and writes it down, so later agen
 - **Sandbox** (docker runner only): a role container cannot reach a non-allowed host.
 - **Repo** (with `fix`): the clone works and the default branch exists.
 
+Every check is bounded so `init` never hangs: the harness check by `harness.timeout_s.scout`, the browser by 30 s (launch and page load together), each sink delivery by 10 s, the repo `ls-remote` by 30 s and the sandbox by 60 s. A check that runs out of time fails with `<check> timed out after <n> s`. Details, fixes and values are redacted of loaded secrets before they are printed or stored, and sinks are reported by account id, never by address. `ProbeOptions.deps` replaces the probe's outside calls (browser, DNS, HTTP, git, MCP, code host, sinks, Docker) and its time limits; it exists for tests (`packages/core/test/scout.probe.test.ts`) and defaults to the real functions. `basset scout --probe-only --json` prints `{ checks, failed }`.
+
 **Stage 2: one `scout` run per account role** (`run.ts`), with the crawlers' MCP browser tools plus `sink.messages`.
 - The prompt is `prompts/scout.md`, verbatim. Its `<job>` names the role's `scout.notify_probe` flow (addendum 34).
 - The browser starts logged out, and no known interruption or readiness signal is applied.
