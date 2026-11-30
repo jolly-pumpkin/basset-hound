@@ -17,7 +17,7 @@ import { requestRevision } from './revise.ts';
 import type { TicketRow } from '../db/rows.ts';
 import type { CoreContext, JobHandler } from './types.ts';
 
-export const SYNC_KEYS = { lastPush: 'sync:last_push', lastPull: 'sync:last_pull' } as const;
+export const SYNC_KEYS = { lastPush: 'sync:last_push', lastPull: 'sync:last_pull', lastPushViews: 'sync:last_push_views' } as const;
 
 export function ticketView(ctx: CoreContext, t: TicketRow): TicketView {
   const f = ctx.db.repos.findings.get(t.primary_finding_id);
@@ -123,7 +123,7 @@ export async function runSync(ctx: CoreContext): Promise<SyncResult | null> {
   const r: SyncResult = { pushed: 0, applied: 0, refused: 0, comments: 0 };
   const settings = ctx.db.repos.settings;
   const push = async (t: TicketRow) => {
-    const { externalId, url } = await tracker.upsertTicket(ticketView(ctx, t));
+    const { externalId, url } = await tracker.upsertTicket(JSON.parse(viewOf(t)) as TicketView);
     if (t.external_id !== externalId || t.external_url !== url || t.external_tracker !== id) {
       ctx.db.repos.tickets.setExternal(t.id, { tracker: id, externalId, url });
     }
@@ -155,15 +155,26 @@ export async function runSync(ctx: CoreContext): Promise<SyncResult | null> {
   }
   settings.set(SYNC_KEYS.lastPull, startedAt);
 
+  // The push watermark is inclusive: updated_at is millisecond-grained, so a ticket can change in the
+  // same millisecond as the newest one already pushed (even that same ticket). The views pushed at the
+  // watermark are remembered, and a ticket at the watermark is skipped only while its view is unchanged.
   const lastPush = settings.get<string>(SYNC_KEYS.lastPush);
-  const changed = ctx.db.repos.tickets.changedSince(lastPush);
+  const atMark = settings.get<Record<string, string>>(SYNC_KEYS.lastPushViews) ?? {};
+  const views = new Map<string, string>();
+  const viewOf = (t: TicketRow) => views.get(t.id) ?? views.set(t.id, JSON.stringify(ticketView(ctx, t))).get(t.id)!;
+  const changed = ctx.db.repos.tickets.changedSince(lastPush)
+    .filter((t) => !(t.updated_at === lastPush && atMark[t.id] === viewOf(t)));
   for (const t of changed) await push(t);
   for (const tid of refusedTickets) {
     const t = ctx.db.repos.tickets.get(tid);
     if (t && !changed.some((x) => x.id === tid)) await push(t);     // put the board's state back on the mirror
   }
   const newest = changed.at(-1)?.updated_at;
-  if (newest) settings.set(SYNC_KEYS.lastPush, newest);
+  if (newest) {
+    const pushedAtNewest = Object.fromEntries(changed.filter((t) => t.updated_at === newest).map((t) => [t.id, viewOf(t)]));
+    settings.set(SYNC_KEYS.lastPush, newest);
+    settings.set(SYNC_KEYS.lastPushViews, newest === lastPush ? { ...atMark, ...pushedAtNewest } : pushedAtNewest);
+  }
   return r;
 }
 
