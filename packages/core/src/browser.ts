@@ -263,6 +263,8 @@ export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Pr
       baseUrl: t.base_url, allowedHosts: t.allowed_hosts, ignoreConsole: ctx.config.crawl.ignore.console,
       ignoreNetworkHosts: ctx.config.crawl.ignore.network_hosts, expectedStatus: t.expected_status,
       deniedRoutes: guard.rules.deniedRoutes,
+      // A replay with no evidence hunts no bugs: skip the per-page checks (and their screenshots).
+      pageChecks: !o.noEvidence,
     },
   });
   const session = new BrowserSession(job, guard, hub, evidence);

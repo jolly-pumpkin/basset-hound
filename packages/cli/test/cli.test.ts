@@ -352,3 +352,65 @@ describe('basset CLI: a failing capability probe', () => {
     expect(j.checks).toContainEqual({ name: 'browser', ok: true, detail: 'Chromium loads http://localhost:3100 (200)', fix: null });
   });
 });
+
+describe('basset accounts (target.account_creation)', () => {
+  let adir: string;
+  let acfg: string;
+  const run = async (...args: string[]) => {
+    let out = ''; let err = '';
+    Object.assign(process.env, ENV);
+    const code = await main(['--config', acfg, '--as', 'tester', ...args], { io: { out: (s) => { out += s + '\n'; }, err: (s) => { err += s + '\n'; } } });
+    return { code, out, err };
+  };
+  beforeAll(() => {
+    adir = mkdtempSync(join(tmpdir(), 'basset-cli-accounts-'));
+    acfg = join(adir, 'basset.yaml');
+    writeFileSync(acfg, stringify({
+      version: 1, name: 'cli-accounts', db: './basset.db',
+      target: {
+        base_url: 'http://localhost:3100', allowed_hosts: ['localhost:3100'],
+        auth: { plugin: 'auth-form-login', options: {} },
+        accounts: [{ id: 'admin', role: 'admin', username: '${T_USER}', password: '${T_PASS}' }],
+        account_creation: { enabled: true, creator_role: 'admin', roles: ['member'] },
+      },
+    }));
+  });
+  afterAll(() => rmSync(adir, { recursive: true, force: true }));
+
+  it('warns at load when the creator would log in every time', async () => {
+    const r = await run('accounts', 'list');
+    expect(r.code).toBe(0);
+    expect(r.err).toMatch(/warning: target.account_creation is on but target.session.reuse is off/);
+  });
+
+  it('list shows orphans with label and username (never a password) and how to clean them up; retire --by-hand clears one', async () => {
+    const db = openDb(join(adir, 'basset.db'));
+    const now = new Date().toISOString();
+    db.run(`INSERT INTO provisioned_accounts (id, role, label, username, notify, created_at, status)
+      VALUES ('acct_orphan1', 'member', 'basset-0a1b2c', 'gen-1@generated.test', 0, :now, 'orphaned'),
+             ('acct_live1', 'member', 'basset-3d4e5f', 'gen-2@generated.test', 0, :now, 'live')`, { now });
+    db.close();
+    const r = await run('accounts', 'list');
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/acct_orphan1\s+member\s+orphaned/);
+    expect(r.out).toContain('basset-0a1b2c');
+    expect(r.out).toMatch(/1 account\(s\) need removing by hand/);
+    expect(r.out).not.toMatch(/password/i);
+    const j = JSON.parse((await run('--json', 'accounts', 'list')).out) as { accounts: { id: string; status: string }[] };
+    expect(j.accounts.map((a) => [a.id, a.status]).sort()).toEqual([['acct_live1', 'live'], ['acct_orphan1', 'orphaned']]);
+    expect((await run('accounts', 'retire', 'admin', '--by-hand')).code).toBe(1);        // never a configured account
+    expect((await run('accounts', 'retire', 'acct_orphan1', '--by-hand')).code).toBe(0);
+    expect((await run('accounts', 'list')).out).not.toContain('acct_orphan1');
+  });
+
+  it('resume clears a REAL_DATA pause; create without a verified recipe exits 1', async () => {
+    const db = openDb(join(adir, 'basset.db'));
+    db.run(`INSERT INTO settings (key, value, updated_at) VALUES ('accounts.paused', :v, :now)`, { v: JSON.stringify({ reason: 'REAL_DATA', at: 'x' }), now: new Date().toISOString() });
+    db.close();
+    expect((await run('accounts', 'list')).out).toMatch(/account creation is paused: REAL_DATA/);
+    expect((await run('accounts', 'resume')).out).toMatch(/account creation resumed/);
+    const c = await run('accounts', 'create', '--role', 'member');
+    expect(c.code).toBe(1);
+    expect(c.err).toMatch(/no verified account creation recipe for role member/);
+  });
+});

@@ -15,6 +15,15 @@ Required: `version: 1`, `name`, and `target` (`base_url`, `allowed_hosts`, `acco
 
 - `target.auth: {plugin, options}` picks the TargetAuth plugin (e.g. `auth-form-login`). If it is not set, `auth-recipe` replays the scout's verified login recipe for each account role.
 - `target.session` controls logins. `login_timeout_s` (15) is the per-step wait during login, for `auth-recipe`, `auth-form-login` (unless their own `timeout_ms` is set) and the scout's login check; set about 120 for an SSO MFA push. `reuse` (false) saves each account's Playwright storage state in `dir` (`./.basset/sessions`) after one login and reuses it until it stops working or is older than `max_age_h` (24). Off, every browser job logs in from scratch. `basset auth login|status|clear` manage the saved sessions. See [security.md](security.md#saved-sessions).
+- `target.account_creation` (off by default; design addendum 49) teaches Basset to create test accounts through the app's own UI and replay that with no model:
+  - `enabled` (false). On, `basset init` runs one `scout.account` pass per role in `roles` after the login scout; `basset scout --accounts [--role]` reruns it.
+  - `creator_role` (null): the role of a configured account that performs the creation (logged in through TargetAuth; turn on `target.session.reuse` so its MFA push happens once per saved session). null = a logged-out signup.
+  - `task` and `start`: what the scout is asked to do, and an optional start page.
+  - `roles` (`[]`): roles Basset may create, one recipe each.
+  - `credentials` (`app`): `app` = the app generates the credentials and capture steps read them back; `basset` = Basset generates them (`email_template`, `username_template`) and types them in. With `basset`, `email_template` (e.g. `basset+{{rand}}@sink.test`) must be on `notifications.sink_allowlist.email_domains`.
+  - `populate_timeout_s` (600): the longest a `wait_until` step may wait for an asynchronous generator.
+  - `max_live` (10), `max_per_day` (20), `ttl_h` (168): caps and retirement age. `pool` (`{}`): accounts to keep ready per role (0 = create on demand).
+  - `basset accounts create --role <r> | list | retire <id>|--expired [--by-hand] | resume`. `crawl.surfaces[].fresh_account` (false), or `basset run crawl.ui --param fresh_account=true`, gives each run a fresh account, retired afterwards. Retire recipes need a person's approval in `basset notes review`. See [security.md](security.md#created-test-accounts).
 - The scout section:
   - `enabled` (true). `basset init` runs the capability probe and one scout run per account role.
   - `refresh_after_auth_failures` (3). guard queues `scout.refresh` for a role after this many `AUTH_WALL` / `SESSION_LOST` runs in 24 h.

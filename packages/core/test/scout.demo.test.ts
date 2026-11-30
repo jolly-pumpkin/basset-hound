@@ -33,7 +33,7 @@ export function scriptedScout(o: { loginWorks?: boolean } = {}): HarnessAdapter 
       inputs.push(spec.input);
       const ok = (result: unknown): HarnessResult => ({ envelope: { ...doneEnvelope(spec), result }, rawFinalMessage: '', transcriptPath: '', exit: 'ok', usage: { wallMs: 1 } });
       if (spec.resultSchema.title === 'scout.tools') return ok({ tools: ['mcp__basset__browser_navigate', 'mcp__basset__browser_click', 'mcp__basset__browser_type',
-        'mcp__basset__browser_select', 'mcp__basset__browser_press', 'mcp__basset__browser_snapshot', 'mcp__basset__browser_signals',
+        'mcp__basset__browser_select', 'mcp__basset__browser_press', 'mcp__basset__browser_snapshot', 'mcp__basset__browser_signals', 'mcp__basset__browser_wait_until',
         'mcp__basset__evidence_capture', 'mcp__basset__sink_messages'] });
       const s = spec.mcpServers[0]!;
       const c = new Client({ name: 'scripted-scout', version: '1' });

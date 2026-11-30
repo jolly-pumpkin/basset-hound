@@ -62,7 +62,7 @@ function standIns(): HarnessAdapter & { calls: string[] } {
     async run(spec) {
       const title = String(spec.resultSchema.title ?? spec.role);
       calls.push(title);
-      if (title === 'scout.tools') return ok(spec, { tools: ['browser_navigate', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_snapshot', 'browser_signals', 'evidence_capture', 'sink_messages'] });
+      if (title === 'scout.tools') return ok(spec, { tools: ['browser_navigate', 'browser_click', 'browser_type', 'browser_select', 'browser_press', 'browser_snapshot', 'browser_signals', 'browser_wait_until', 'evidence_capture', 'sink_messages'] });
       if (spec.role === 'crawl_notify') return ok(spec, { expected_message: 'the message the flow sends', findings: [] }, 'nothing_found');
       if (spec.role === 'explore') return ok(spec, { page_name: 'Page', tasks: ['Use the page'], risky_controls: [], looks_real_data: false });
       if (title === 'classify.confirm') return ok(spec, { replay_results: [1].map((n) => ({ replay: n, description: 'same', verdict: 'present', evidence_ids: [] })), overall: 'confirmed' });

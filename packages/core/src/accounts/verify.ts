@@ -55,6 +55,7 @@ async function canLogIn(ctx: JobContext, account: TestAccount): Promise<{ ok: bo
   let bj: BrowserJob | null = null;
   try {
     bj = await openBrowserJob(ctx, { runId, actor: ctx.actor, account, record: false, noEvidence: true, environment: false });
+    await bj.session.navigate('/').catch(() => {});
     const ok = await bj.auth.isLoggedIn(bj.job.page as never).catch(() => false);
     return ok ? { ok: true, detail: `${account.role} account signed in through ${bj.auth.constructor.name}` }
       : { ok: false, detail: 'logged in, but the logged-in check is not visible' };

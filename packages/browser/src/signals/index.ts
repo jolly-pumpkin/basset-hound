@@ -20,6 +20,11 @@ export interface SignalConfig {
   deniedRoutes: readonly string[];
   /** Width for the phone-width overflow check. */
   phoneWidth?: number;
+  /**
+   * false: skip the per-navigation checks (dead links, accessibility, overflow). For replays that
+   * hunt no bugs, such as the core replaying an account creation recipe. Default true.
+   */
+  pageChecks?: boolean;
 }
 
 export interface SignalContext {
@@ -119,6 +124,7 @@ export class SignalHub {
   async afterNavigation(page: Page): Promise<void> {
     await page.waitForLoadState('load', { timeout: 5000 }).catch(() => {});
     await networkQuiet(page, 5000);
+    if (this.#ctx.cfg.pageChecks === false) { await this.settle(); return; }
     await this.#deadLinks(page);
     const path = pathOf(page.url());
     if (!this.#routesChecked.has(path)) {
