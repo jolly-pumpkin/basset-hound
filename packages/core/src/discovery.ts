@@ -5,7 +5,8 @@
 // risky controls go to the denylist as `proposed`, for a human to confirm in `basset map review`.
 import { trimmedDom } from '@basset/browser';
 import type { ExploreResult } from '@basset/prompts';
-import { type BrowserJob, openBrowserJob, pluginsFor } from './browser.ts';
+import { announceLogin, type BrowserJob, openBrowserJob, pluginsFor } from './browser.ts';
+import { clearSessions, saveSession, sessionReuse } from './auth/sessions.ts';
 import type { JobRow } from './db/index.ts';
 import type { RouteSource } from './db/rows.ts';
 import type { CoreContext } from './jobs/types.ts';
@@ -120,7 +121,11 @@ async function crawlAs(ctx: CoreContext, o: DiscoveryOptions, r: DiscoveryResult
       // A link that ends the session (sign out) would leave every later page on the login screen:
       // sign back in at once, and propose the link for the denylist (basset map review decides).
       if (!(await bj.auth.isLoggedIn(page).catch(() => true))) {
+        // With saved sessions on, the saved one just ended too: drop it and save the new login.
+        const reuse = sessionReuse(ctx.config);
+        if (reuse) { clearSessions(ctx, { accountId: bj.account.id }, `job:${o.job.id}`); announceLogin(ctx, bj.account, `job:${o.job.id}`); }
         await bj.auth.login(bj.job.context as never, bj.account);
+        if (reuse) await saveSession(ctx, bj.account.id, bj.job.context, `job:${o.job.id}`);
         if (landedTemplate !== template) {
           const { created } = ctx.db.repos.denylist.propose({ kind: 'route', pattern: template, source: `explore:${template}:ends_session` });
           if (created) r.proposedDenylist++;

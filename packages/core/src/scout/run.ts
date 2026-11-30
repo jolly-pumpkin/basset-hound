@@ -18,7 +18,8 @@ import { JobFailure } from '../jobs/types.ts';
 import { iso } from '../clock.ts';
 import { writeNotes } from './notes.ts';
 import { isPlaceholder } from './placeholders.ts';
-import { syncRecipes } from './recipe.ts';
+import { syncLogin } from './recipe.ts';
+import { saveSession, sessionReuse } from '../auth/sessions.ts';
 
 export interface ScoutSummary {
   role: string;
@@ -95,7 +96,13 @@ export function validateScout(r: ScoutResult, o: { role: string; runEvidence: Re
   return { proposals, rejected };
 }
 
-export interface Verification { passed: boolean; detail: string; /** verifyLogin: the path where the logged-in check was seen. */ path?: string }
+export interface Verification {
+  passed: boolean; detail: string;
+  /** verifyLogin: the path where the logged-in check was seen. */
+  path?: string;
+  /** verifyLogin with target.session.reuse on: the logged-in storage state (kept in memory, never stored with the fact). */
+  state?: unknown;
+}
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -106,6 +113,7 @@ export async function verifyLogin(ctx: JobContext, accountId: string, rec: Recip
   try {
     bj = await openBrowserJob(ctx, { runId, actor: ctx.actor, accountId, login: false, scout: true, record: false, environment: false });
     const page = bj.job.page;
+    const timeout = ctx.config.target.session.login_timeout_s * 1000;
     await bj.session.navigate('/');
     if (await page.locator(selector).first().isVisible().catch(() => false)) {
       return { passed: false, detail: `${selector} is visible before signing in, so it does not tell signed-in from signed-out` };
@@ -116,13 +124,14 @@ export async function verifyLogin(ctx: JobContext, accountId: string, rec: Recip
         case 'goto': await bj.session.navigate(s.value ?? '/'); break;
         case 'click': await bj.session.click(s.selector!); break;
         case 'type': await h['browser.type']!({ selector: s.selector!, text: s.value ?? '' }, { role: 'scout', jobId: ctx.job.id, runId, exp: 0 }); break;
-        case 'wait_for': await page.locator(s.selector!).first().waitFor({ state: 'visible', timeout: 15_000 }); break;
+        case 'wait_for': await page.locator(s.selector!).first().waitFor({ state: 'visible', timeout }); break;
         case 'read_sink': await wait(2000); break;
       }
     }
-    await page.locator(selector).first().waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {});
+    await page.locator(selector).first().waitFor({ state: 'visible', timeout }).catch(() => {});
     const ok = await page.locator(selector).first().isVisible().catch(() => false);
-    return ok ? { passed: true, detail: `replayed ${rec.steps.length} step(s) in a fresh context; ${selector} is visible on ${new URL(page.url()).pathname}`, path: new URL(page.url()).pathname }
+    const state = ok && sessionReuse(ctx.config) ? await bj.job.context.storageState() : undefined;
+    return ok ? { passed: true, detail: `replayed ${rec.steps.length} step(s) in a fresh context; ${selector} is visible on ${new URL(page.url()).pathname}`, path: new URL(page.url()).pathname, state }
       : { passed: false, detail: `after replaying the recipe, ${selector} is not visible (at ${page.url()})` };
   } catch (e) {
     return { passed: false, detail: `replay failed: ${(e as Error).message}` };
@@ -303,7 +312,7 @@ export async function runScout(ctx: JobContext, role: string, o: RunScoutOptions
     await bj.close().catch(() => {});
     ctx.db.repos.runs.finish(browserRun, { outcome: 'done' });
   }
-  syncRecipes(ctx.db, ctx.config);
+  syncLogin(ctx);
   writeNotes(ctx.db, ctx.config, ctx.baseDir ?? process.cwd(), ctx.secrets ?? [], iso(ctx.clock.now()));
   summary.loginActive = Boolean(facts.activeOne('login_recipe', role, 'login') && facts.activeOne('logged_in_check', role, 'logged_in'))
     || Boolean(ctx.config.target.auth);
@@ -323,7 +332,10 @@ export async function verifyAndActivate(ctx: JobContext, facts: Facts, role: str
     // Where the check was seen, so auth-recipe can look there when the current page does not show it.
     if (v.passed && check && v.path) facts.amend(check.id, { ...parseFactValue<object>(check), path: v.path });
     for (const f of [recipe, check]) if (f) settle(ctx, facts, f, v, summary);
-    syncRecipes(ctx.db, ctx.config);
+    syncLogin(ctx);   // a changed login clears the role's saved sessions...
+    // ...and the verified replay's own login becomes the account's saved session, so the first job
+    // after `basset init` does not send another MFA push.
+    if (v.passed && v.state && sessionReuse(ctx.config)) await saveSession(ctx, accountId, { storageState: async () => v.state }, ctx.actor);
   }
   const rest = proposed.filter((f) => f.kind !== 'login_recipe' && f.kind !== 'logged_in_check');
   if (rest.length) {

@@ -1,6 +1,6 @@
 // basset map review: walk routes not yet reviewed, proposed denylist entries and candidate tasks.
 import { createInterface } from 'node:readline/promises';
-import { describeFact, Facts, syncRecipes, writeNotes, type CoreContext, type RouteStatus } from '@basset/core';
+import { describeFact, Facts, syncLogin, writeNotes, type CoreContext, type RouteStatus } from '@basset/core';
 
 export interface ReviewIo { out(s: string): void; err(s: string): void }
 
@@ -93,7 +93,7 @@ export async function reviewFacts(ctx: CoreContext, ask: (q: string) => Promise<
     }
   }
   if (!all.length && !caps.length) return out;
-  syncRecipes(ctx.db, ctx.config);
+  syncLogin(ctx);
   try { writeNotes(ctx.db, ctx.config, ctx.baseDir ?? process.cwd(), ctx.secrets ?? []); } catch (e) { io.err(`notes not written: ${(e as Error).message}`); }
   return out;
 }

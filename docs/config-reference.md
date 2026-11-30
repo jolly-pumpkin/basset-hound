@@ -17,6 +17,11 @@ Every key `basset.yaml` accepts, with its type and default. Unknown keys are err
 | `target.auth` | section or `null` |  | `null` |  |
 | `target.auth.plugin` | string | yes |  |  |
 | `target.auth.options` | map string → any |  | `{}` |  |
+| `target.session` | section |  |  |  |
+| `target.session.reuse` | boolean |  | `false` |  |
+| `target.session.dir` | string |  | `"./.basset/sessions"` |  |
+| `target.session.max_age_h` | number (>0..) |  | `24` |  |
+| `target.session.login_timeout_s` | integer (>0..) |  | `15` |  |
 | `target.accounts` | list of object | yes |  |  |
 | `target.accounts[]` | section |  |  |  |
 | `target.accounts[].id` | string | yes |  |  |

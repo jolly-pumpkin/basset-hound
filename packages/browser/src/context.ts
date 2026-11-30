@@ -24,6 +24,17 @@ export interface ContextOptions {
   viewport: { w: number; h: number };
   account?: TestAccount & { timezone?: string };
   auth?: TargetAuth;
+  /**
+   * A saved Playwright storage state file to start from (the core decides when; see
+   * core/auth/sessions.ts). Applied with setStorageState before tracing starts, never as a
+   * newContext option: the trace records newContext's options, cookies and all.
+   */
+  storageState?: string;
+  /**
+   * Runs right after auth.login. When set, the login and this callback run before tracing starts,
+   * so a saved storage state (which the callback may read) never lands in the trace.
+   */
+  onLoggedIn?: (context: BrowserContext) => Promise<void>;
   /** Where video, trace and HAR are written before the core stores them as evidence. */
   recordDir: string;
   video?: boolean;
@@ -77,8 +88,15 @@ export async function newJobContext(browser: Browser, o: ContextOptions): Promis
     o.onBlocked?.(url);
     return route.abort('blockedbyclient');
   });
+  if (o.storageState) await context.setStorageState(o.storageState);
+  const login = async () => {
+    if (!o.account || !o.auth) return;
+    await o.auth.login(context as never, o.account);
+    await o.onLoggedIn?.(context);
+  };
+  if (o.onLoggedIn) await login();
   if (o.trace !== false) await context.tracing.start({ screenshots: true, snapshots: true });
-  if (o.account && o.auth) await o.auth.login(context as never, o.account);
+  if (!o.onLoggedIn) await login();
   const page = await context.newPage();
   return {
     context, page, blocked,
