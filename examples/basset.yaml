@@ -13,6 +13,13 @@ target:
   allowed_hosts: [localhost:3100]
   third_party_hosts: []
   auth: { plugin: auth-form-login, options: { login_path: /login } }   # remove to use auth-recipe (the scout's verified login)
+  # Saved logins (off by default: every browser job logs in from scratch). For SSO with an MFA push
+  # you approve on your phone, log in once per account and reuse the session until it stops working:
+  # session:
+  #   reuse: true                  # save each account's session and reuse it
+  #   dir: ./.basset/sessions      # 0700 dir, 0600 files; never inside a workdir, evidence or notes
+  #   max_age_h: 24                # log in again after this even if the session still works
+  #   login_timeout_s: 120         # per-step login wait: time to approve the push
   accounts:                        # test accounts only
     - { id: member, role: member, username: '${DEMO_MEMBER_USER}', password: '${DEMO_MEMBER_PASS}',
         email: member@sink.test, phone: '+15005550006', locale: en-US }

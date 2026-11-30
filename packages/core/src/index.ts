@@ -32,6 +32,7 @@ export * from './prompts.ts';
 export * from './fingerprint.ts';
 export * from './routes.ts';
 export * from './browser.ts';
+export * from './auth/sessions.ts';
 export * from './discovery.ts';
 export * from './jobs/crawl-ui.ts';
 export * from './jobs/map-explore.ts';

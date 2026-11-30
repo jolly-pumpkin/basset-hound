@@ -3,7 +3,7 @@
 import { userInfo } from 'node:os';
 import { Command, CommanderError } from 'commander';
 import {
-  assertSafeTarget, authRef, BassetError, configJsonSchema, createContext, CRAWL_MODES, defaultRegistry, deploymentSlots, discover, doctor, formatMetrics,
+  assertSafeTarget, assertSessionDirSafe, authRef, clearSessions, loginAndSave, sessionStatus, BassetError, configJsonSchema, createContext, CRAWL_MODES, defaultRegistry, deploymentSlots, discover, doctor, formatMetrics,
   metrics, parseSince, pluginsFor, runProbe, runScout, runRepoScout, notesFor, importNotes, writeNotes, type ScoutSummary, type JobContext, type ProbeCheck, type ProbeOptions, type ProbeResult,
   JobFailedError, loadConfig, PausedError, renderPrompt, startDaemon, tick, UserError, WorkerPool,
   type CoreContext, type JobRow, type JobRegistry, type LoadedConfig,
@@ -149,6 +149,7 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
       if (opts.runner !== 'docker' && opts.runner !== 'local') throw new UserError('--runner must be docker or local');
       return withContext(async (ctx, loaded) => {
         assertSafeTarget(ctx.config);
+        assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
         const versions = ctx.db.appliedVersions();
         const plugins = await pluginsFor(ctx);
         const checks: { name: string; ok: boolean; detail: string }[] = [];
@@ -214,6 +215,7 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     .option('--runner <r>', 'where agent roles run: docker (default) or local', 'docker')
     .action((opts: { role?: string; probeOnly?: boolean; repo?: boolean; runner: string }) => withContext(async (ctx) => {
       assertSafeTarget(ctx.config);
+      assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
       const all = [...new Set(ctx.config.target.accounts.map((a) => a.role))];
       if (opts.role && !all.includes(opts.role)) throw new UserError(`no test account has role ${opts.role} (roles: ${all.join(', ')})`);
       const s = await scoutAll(ctx, { roles: opts.role ? [opts.role] : all, probeOnly: opts.probeOnly, repo: opts.repo, reason: 'manual', sandbox: opts.runner === 'docker' });
@@ -244,6 +246,50 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
       emit({ imported: changed }, () => changed.length ? `imported prose from ${changed.join(', ')}` : 'no prose changes');
     }));
 
+  const auth = program.command('auth').description('Saved login sessions (target.session): log in now, show, clear');
+  const pickAccounts = (ctx: CoreContext, o: { account?: string; role?: string }) => {
+    const all = ctx.config.target.accounts;
+    const picked = o.account ? all.filter((a) => a.id === o.account) : o.role ? all.filter((a) => a.role === o.role) : all;
+    if (!picked.length) throw new UserError(o.account ? `no test account '${o.account}' in target.accounts` : `no test account has role ${o.role}`);
+    return picked;
+  };
+  auth.command('login')
+    .description('Log in now (headless, as a job does) and save the session, e.g. to approve an MFA push before leaving the daemon overnight')
+    .option('--account <id>', 'one account (default: every account)')
+    .option('--role <r>', 'every account with this role')
+    .action((opts: { account?: string; role?: string }) => withContext(async (ctx) => {
+      if (!ctx.config.target.session.reuse) {
+        throw new UserError('saved sessions are off; set target.session.reuse: true in basset.yaml (and login_timeout_s: 120 for MFA push) first');
+      }
+      assertSafeTarget(ctx.config);
+      assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
+      const done: string[] = [];
+      for (const a of pickAccounts(ctx, opts)) {
+        await loginAndSave(ctx, a.id, human());
+        done.push(a.id);
+      }
+      emit({ saved: done }, () => `saved session for ${done.join(', ')}`);
+    }));
+  auth.command('status')
+    .description('Per account: whether a session is saved, its age and when it expires (never its contents)')
+    .action(() => withContext((ctx) => {
+      const rows = sessionStatus(ctx).map((r) => ({
+        account: r.account, role: r.role, saved: r.saved ? (r.expired ? 'expired' : 'yes') : 'no',
+        age_h: r.ageH === null ? '' : r.ageH.toFixed(1), expires_at: r.expiresAt?.toISOString() ?? '',
+      }));
+      emit({ reuse: ctx.config.target.session.reuse, accounts: rows },
+        () => `${ctx.config.target.session.reuse ? '' : 'target.session.reuse is off: jobs log in every time\n'}${table(rows, ['account', 'role', 'saved', 'age_h', 'expires_at'])}`);
+    }));
+  auth.command('clear')
+    .description('Delete saved sessions (also sign the account out at the IdP to revoke them there)')
+    .option('--account <id>', 'one account (default: every account)')
+    .option('--role <r>', 'every account with this role')
+    .action((opts: { account?: string; role?: string }) => withContext((ctx) => {
+      if (opts.account || opts.role) pickAccounts(ctx, opts);
+      const cleared = clearSessions(ctx, { accountId: opts.account, role: opts.role }, human());
+      emit({ cleared }, () => cleared.length ? `cleared ${cleared.join(', ')}` : 'no saved sessions to clear');
+    }));
+
   const map = program.command('map').description('The site map: routes, candidate tasks, denylist proposals');
   map.command('list')
     .description('List routes')
@@ -271,6 +317,7 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     .description('Run the scheduler and workers until stopped (SIGTERM drains)')
     .action(() => withContext(async (ctx) => {
       assertSafeTarget(ctx.config);
+      assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
       const d = startDaemon(ctx, registry());
       io.err(`basset daemon running (pid ${process.pid}); SIGTERM or Ctrl-C to drain and stop`);
       const onSignal = () => { io.err('draining: no new claims, waiting for running jobs'); void d.stop(); };
@@ -286,6 +333,7 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     .option('--max-seconds <n>', 'stop after this many seconds', (v) => Number(v))
     .action((opts: { maxSeconds?: number }) => withContext(async (ctx) => {
       assertSafeTarget(ctx.config);
+      assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
       const r = await tick(ctx, registry(), { maxSeconds: opts.maxSeconds });
       emit(r, () => `tick: ${r.clock} clock job(s) enqueued, ${r.queued} queue job(s) enqueued, ran ${r.ranMs} ms`);
     }));

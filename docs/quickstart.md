@@ -82,3 +82,4 @@ With Docker images built (`docker/*.Dockerfile`), drop `--runner local` and ever
 - [harness.md](harness.md): signing in each CLI (claude, codex, opencode, gemini), and conformance.
 - [plugins.md](plugins.md): writing your own tracker, notifier, auth or route source.
 - [security.md](security.md): what each agent can and cannot reach.
+- Logging in to your own app through SSO with an MFA push: set `target.session.reuse: true` and `login_timeout_s: 120` (see the commented block in `examples/basset.yaml`), run `basset auth login` and approve the push. Keep `.basset/` (or at least `.basset/sessions/`) in your `.gitignore`: saved sessions are live logins.

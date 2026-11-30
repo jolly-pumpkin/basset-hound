@@ -29,6 +29,13 @@ const target = obj({
   third_party_hosts: z.array(z.string()).default([]),
   // null = the built-in auth-recipe plugin, which replays the scout's verified login recipe.
   auth: pluginRef.nullable().default(null),
+  // Saved logins (design addendum 48). reuse off = every browser job logs in from scratch, as before.
+  session: obj({
+    reuse: z.boolean().default(false),                      // save each account's storage state and reuse it
+    dir: z.string().default('./.basset/sessions'),          // storage state files (relative to basset.yaml)
+    max_age_h: z.number().positive().default(24),           // log in again after this even if still valid
+    login_timeout_s: z.number().int().positive().default(15), // per-step wait during login; ~120 for MFA push
+  }).prefault({}),
   accounts: z.array(account).min(1),
   denylist: obj({
     selectors: z.array(z.string()).default(['[data-danger]']),

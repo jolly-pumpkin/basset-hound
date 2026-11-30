@@ -14,8 +14,8 @@ export const authFormLoginOptions = z.strictObject({
 /** The Playwright Page methods this plugin uses (plugin-api keeps Page structural). */
 interface FormPage extends Page {
   goto(url: string): Promise<unknown>;
-  fill(selector: string, value: string): Promise<void>;
-  click(selector: string): Promise<void>;
+  fill(selector: string, value: string, opts?: { timeout?: number }): Promise<void>;
+  click(selector: string, opts?: { timeout?: number }): Promise<void>;
   waitForURL(test: (url: URL) => boolean, opts: { timeout: number }): Promise<void>;
   locator(selector: string): { first(): { isVisible(): Promise<boolean> } };
   close(): Promise<void>;
@@ -28,11 +28,12 @@ export class FormLogin implements TargetAuth {
   async login(ctx: BrowserContext, account: TestAccount): Promise<void> {
     const page = (await ctx.newPage()) as FormPage;
     try {
+      const timeout = this.#o.timeout_ms;
       await page.goto(this.#o.login_path);
-      await page.fill(this.#o.username_selector, account.username);
-      await page.fill(this.#o.password_selector, account.password);
-      await page.click(this.#o.submit_selector);
-      await page.waitForURL((u) => !u.pathname.startsWith(this.#o.login_path), { timeout: this.#o.timeout_ms });
+      await page.fill(this.#o.username_selector, account.username, { timeout });
+      await page.fill(this.#o.password_selector, account.password, { timeout });
+      await page.click(this.#o.submit_selector, { timeout });
+      await page.waitForURL((u) => !u.pathname.startsWith(this.#o.login_path), { timeout });
       if (!(await this.isLoggedIn(page))) throw new Error(`auth-form-login: login as ${account.id} failed`);
     } finally {
       await page.close();

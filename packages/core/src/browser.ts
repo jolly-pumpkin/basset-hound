@@ -1,13 +1,14 @@
 // The core owns the browser (agents never drive Playwright): one fresh context per job, logged in
-// through the TargetAuth plugin, evidence written through the evidence plugin and the `evidence`
-// table, the allowlist/denylist enforced by @basset/browser's Guard, and every refusal audited.
+// through the TargetAuth plugin (or from a saved session with target.session.reuse on), evidence
+// written through the evidence plugin and the `evidence` table, the allowlist/denylist enforced by
+// @basset/browser's Guard, and every refusal audited.
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { chmodSync, closeSync, mkdtempSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   BrowserSession, Guard, GuardRefusal, launchBrowser, newJobContext, SignalHub,
-  type EvidenceWriter, type JobContext, type RawFinding, type SessionEnvironment,
+  type ContextOptions, type EvidenceWriter, type JobContext, type RawFinding, type SessionEnvironment,
 } from '@basset/browser';
 import { ToolRefusal } from '@basset/mcp-server';
 import type { EvidenceStore, TargetAuth, TestAccount } from '@basset/plugin-api';
@@ -23,6 +24,7 @@ import { AUTH_RECIPE, authRef } from './scout/recipe.ts';
 import { PlaceholderError, isPlaceholder, placeholdersIn, substitute } from './scout/placeholders.ts';
 import { createRedactor } from './log.ts';
 import { notifySinks } from './jobs/crawl-notify.ts';
+import { assertSessionDirSafe, clearSessions, loadSession, saveSession, sessionReuse, withLoginLock } from './auth/sessions.ts';
 
 const registries = new WeakMap<BassetConfig, Promise<PluginRegistry>>();
 
@@ -127,6 +129,50 @@ export function sessionEnvironment(ctx: CoreContext, accountRole: string | null)
   return { interruptions, readinessFor: (path) => readiness.get(templatePath(path)) };
 }
 
+/** The line a person waiting on their phone sees before a login that may send an MFA push. Never the username. */
+export function announceLogin(ctx: CoreContext, account: TestAccount, actor: string): void {
+  const secs = ctx.config.target.session.login_timeout_s;
+  process.stderr.write(`logging in as ${account.id}; approve the sign-in prompt within ${secs} s\n`);
+  ctx.db.repos.audit.insert({ actor, action: 'auth.login_started', subject: account.id, detail: { account: account.id, timeout_s: secs } });
+}
+
+/**
+ * A logged-in context for the account. Reuse off: a fresh login through TargetAuth, as always.
+ * Reuse on (target.session.reuse): the saved session when it still passes auth.isLoggedIn, else one
+ * login under the account's lock (so parallel jobs send one MFA push), saved for the next job.
+ */
+export async function loggedInContext(ctx: CoreContext, browser: Browser, opts: ContextOptions, account: TestAccount, auth: TargetAuth, actor: string): Promise<JobContext> {
+  if (!sessionReuse(ctx.config)) return newJobContext(browser, { ...opts, auth });
+  assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
+  const reuse = async (): Promise<JobContext | null> => {
+    const state = loadSession(ctx, account.id);
+    if (!state) return null;
+    const job = await newJobContext(browser, { ...opts, storageState: state });
+    try {
+      await job.page.goto(opts.baseUrl, { waitUntil: 'domcontentloaded' });
+      await job.page.waitForLoadState('load', { timeout: 5000 }).catch(() => {});
+      if (await auth.isLoggedIn(job.page as never).catch(() => false)) {
+        await job.page.goto('about:blank');
+        return job;
+      }
+    } catch (e) {
+      ctx.log.warn({ account: account.id, err: (e as Error).message }, 'checking the saved session failed');
+    }
+    await job.close().catch(() => {});
+    clearSessions(ctx, { accountId: account.id }, actor);
+    return null;
+  };
+  const saved = await reuse();
+  if (saved) return saved;
+  return withLoginLock(ctx, account, async () => {
+    const meanwhile = await reuse();          // another job may have logged in while this one waited
+    if (meanwhile) return meanwhile;
+    announceLogin(ctx, account, actor);
+    // Saved before tracing starts (onLoggedIn), so the storage state never lands in the trace.
+    return newJobContext(browser, { ...opts, auth, onLoggedIn: async (c) => { await saveSession(ctx, account.id, c, actor); } });
+  });
+}
+
 export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Promise<BrowserJob> {
   const plugins = await pluginsFor(ctx);
   const t = ctx.config.target;
@@ -138,19 +184,23 @@ export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Pr
   const browser = await launchBrowser();
   let job: JobContext;
   try {
-    job = await newJobContext(browser, {
+    const opts: ContextOptions = {
       baseUrl: t.base_url, allowedHosts: t.allowed_hosts, thirdPartyHosts: t.third_party_hosts,
       viewport: o.viewport ?? ctx.config.crawl.viewports[0] ?? { w: 1280, h: 800 },
-      account, auth: o.login === false ? undefined : auth, recordDir: mkdtempSync(join(tmpdir(), 'basset-rec-')),
+      account, recordDir: mkdtempSync(join(tmpdir(), 'basset-rec-')),
       video: o.record ?? true, trace: o.record ?? true,
       onBlocked: (url) => ctx.db.repos.audit.insert({ actor: o.actor, action: 'browser.blocked_request', subject: url }),
-    });
+    };
+    // The scout and login:false contexts start logged out and never load a saved session.
+    job = o.login === false ? await newJobContext(browser, opts)
+      : await loggedInContext(ctx, browser, opts, account, auth, o.actor);
   } catch (e) {
     await browser.close();
     // A login recipe that fails on replay is one of scout.refresh's triggers (guard reads this row).
     if (authRef(ctx.config).plugin === AUTH_RECIPE && o.login !== false) {
       ctx.db.repos.audit.insert({ actor: o.actor, action: 'auth.recipe_failed', subject: account.role, detail: { account: account.id, error: (e as Error).message } });
     }
+    if (sessionReuse(ctx.config) && o.login !== false) clearSessions(ctx, { accountId: account.id }, o.actor);
     throw e;
   }
   const hub = new SignalHub({
@@ -220,6 +270,33 @@ export async function openBrowserJob(ctx: CoreContext, o: BrowserJobOptions): Pr
   };
 }
 
+/**
+ * `basset auth login`: drops the account's saved session, logs in now (headless, the same path a
+ * job takes, with the approve-the-prompt line) and saves the new session. Needs target.session.reuse.
+ */
+export async function loginAndSave(ctx: CoreContext, accountId: string, actor: string): Promise<void> {
+  const t = ctx.config.target;
+  const auth = await targetAuth(ctx);
+  const account = accountFor(ctx, accountId);
+  clearSessions(ctx, { accountId: account.id }, actor);
+  const browser = await launchBrowser();
+  try {
+    const job = await loggedInContext(ctx, browser, {
+      baseUrl: t.base_url, allowedHosts: t.allowed_hosts, thirdPartyHosts: t.third_party_hosts,
+      viewport: ctx.config.crawl.viewports[0] ?? { w: 1280, h: 800 }, account,
+      recordDir: mkdtempSync(join(tmpdir(), 'basset-login-')), video: false, trace: false,
+    }, account, auth, actor);
+    await job.close();
+  } catch (e) {
+    if (authRef(ctx.config).plugin === AUTH_RECIPE) {
+      ctx.db.repos.audit.insert({ actor, action: 'auth.recipe_failed', subject: account.role, detail: { account: account.id, error: (e as Error).message } });
+    }
+    throw e;
+  } finally {
+    await browser.close();
+  }
+}
+
 /** Stores a signal or probe finding (surface ui) with its route and fingerprint. */
 export function storeRawFinding(ctx: CoreContext, runId: string, f: RawFinding): string {
   const template = templatePath(f.path);
@@ -233,24 +310,26 @@ export function storeRawFinding(ctx: CoreContext, runId: string, f: RawFinding):
 }
 
 /**
- * Logs an account in through the TargetAuth plugin in a fresh context and writes the context's
- * storage state (cookies, local storage) to a file, so a repro script can run logged in without
- * ever seeing the password. Returns the file path.
+ * Logs an account in through the TargetAuth plugin (or, with target.session.reuse on, reuses its
+ * saved session) and writes a copy of the context's storage state (cookies, local storage) to a
+ * fresh file, mode 0600, so a repro script can run logged in without ever seeing the password.
+ * Never the canonical saved session: that file is not handed to a sandbox. Returns the copy's path.
  */
 export async function writeStorageState(ctx: CoreContext, accountId?: string | null, path?: string): Promise<string> {
-  const plugins = await pluginsFor(ctx);
   const t = ctx.config.target;
   const auth = await targetAuth(ctx);
-  void plugins;
+  const account = accountFor(ctx, accountId);
   const browser = await launchBrowser();
   try {
-    const job = await newJobContext(browser, {
+    const job = await loggedInContext(ctx, browser, {
       baseUrl: t.base_url, allowedHosts: t.allowed_hosts, thirdPartyHosts: t.third_party_hosts,
-      viewport: ctx.config.crawl.viewports[0] ?? { w: 1280, h: 800 }, account: accountFor(ctx, accountId), auth,
+      viewport: ctx.config.crawl.viewports[0] ?? { w: 1280, h: 800 }, account,
       recordDir: mkdtempSync(join(tmpdir(), 'basset-state-')), video: false, trace: false,
-    });
+    }, account, auth, 'core:repro');
     const out = path ?? join(mkdtempSync(join(tmpdir(), 'basset-state-')), 'storage-state.json');
-    await job.context.storageState({ path: out });
+    const fd = openSync(out, 'w', 0o600);
+    try { writeSync(fd, JSON.stringify(await job.context.storageState())); } finally { closeSync(fd); }
+    chmodSync(out, 0o600);
     await job.close();
     return out;
   } finally {

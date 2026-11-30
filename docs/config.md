@@ -14,6 +14,7 @@ Required: `version: 1`, `name`, and `target` (`base_url`, `allowed_hosts`, `acco
 ## Auth and the scout
 
 - `target.auth: {plugin, options}` picks the TargetAuth plugin (e.g. `auth-form-login`). If it is not set, `auth-recipe` replays the scout's verified login recipe for each account role.
+- `target.session` controls logins. `login_timeout_s` (15) is the per-step wait during login, for `auth-recipe`, `auth-form-login` (unless their own `timeout_ms` is set) and the scout's login check; set about 120 for an SSO MFA push. `reuse` (false) saves each account's Playwright storage state in `dir` (`./.basset/sessions`) after one login and reuses it until it stops working or is older than `max_age_h` (24). Off, every browser job logs in from scratch. `basset auth login|status|clear` manage the saved sessions. See [security.md](security.md#saved-sessions).
 - The scout section:
   - `enabled` (true). `basset init` runs the capability probe and one scout run per account role.
   - `refresh_after_auth_failures` (3). guard queues `scout.refresh` for a role after this many `AUTH_WALL` / `SESSION_LOST` runs in 24 h.
