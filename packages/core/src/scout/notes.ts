@@ -50,6 +50,11 @@ export function describeFact(f: FactRow): string {
     case 'quirk': return `${v.route ? `${s(v.route)}: ` : ''}${s(v.note)}`;
     case 'repo_setup': return `${f.key.replace(/^repo:/, '')}: \`${s(v.cmd)}\`${v.ready_url ? ` (ready at ${s(v.ready_url)})` : ''}${v.sample_file ? ` (e.g. ${s(v.sample_file)})` : ''}`;
     case 'capability': return `${f.key}: ${typeof v === 'object' ? JSON.stringify(v) : s(v)}`;
+    // Never in any role's notes or notes file (design addendum 49); shown only in `basset notes review`.
+    case 'account_recipe': case 'retire_recipe': {
+      const steps = (v.steps as { action: string; selector: string | null; value: string | null }[] | undefined) ?? [];
+      return `${f.kind === 'account_recipe' ? 'Creates' : 'Retires'} a ${s(f.account_role)} account: ${steps.map((st) => [st.action, st.selector, st.value].filter(Boolean).join(' ')).join(' -> ')}`;
+    }
   }
 }
 

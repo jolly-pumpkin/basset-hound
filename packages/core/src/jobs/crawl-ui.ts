@@ -11,6 +11,7 @@ import { fingerprint } from '../fingerprint.ts';
 import { routeMatches } from '@basset/browser';
 import type { CoreContext, JobHandler } from './types.ts';
 import { JobFailure } from './types.ts';
+import { AccountCreationError, queueRetire, takeFreshAccount } from '../accounts/provision.ts';
 
 export const STALE_AFTER_MS = 24 * 3600_000;
 export const PINNED_WEIGHT = 3;
@@ -64,7 +65,8 @@ export const crawlUiHandler: JobHandler = {
   role: 'crawl_ui',
   implemented: true,
   async handle(job, ctx) {
-    const p = ctx.params as { seed?: number | string; route?: string; mode?: string; account?: string; task?: string };
+    const p = ctx.params as { seed?: number | string; route?: string; mode?: string; account?: string; task?: string;
+      fresh_account?: boolean | string; fresh_role?: string };
     const seed = p.seed !== undefined ? Number(p.seed) : Math.floor(Math.random() * 2 ** 31);
     const rand = rng(seed);
     const routes = candidateRoutes(ctx, job.subject);
@@ -74,21 +76,47 @@ export const crawlUiHandler: JobHandler = {
     const mode = p.mode ?? pickMode(ctx, rand);
     if (!mode) return { outcome: 'nothing_found', summary: 'every crawler mode is paused' };
     if (ctx.controls.pauseState().modes.includes(mode)) return { outcome: 'nothing_found', summary: `mode ${mode} is paused` };
-    const role = accountFor(ctx, p.account ?? null).role;
-    if (ctx.controls.accountRolePaused(role)) return { outcome: 'nothing_found', summary: `crawlers for account role ${role} are paused (login lost; see scout.refresh)` };
+    // fresh_account (param or surface): a newly created account for this run only, retired after
+    // (design addendum 49). Fresh-state bugs (onboarding, empty states, first-run tours) need one.
+    const surface = ctx.config.crawl.surfaces.find((x) => x.id === job.subject);
+    const fresh = p.fresh_account === true || p.fresh_account === 'true' || Boolean(surface?.fresh_account);
+    const freshRole = p.fresh_role ?? ctx.config.target.account_creation.roles[0];
+    if (fresh && freshRole && ctx.controls.accountRolePaused(freshRole)) {
+      return { outcome: 'nothing_found', summary: `crawlers for account role ${freshRole} are paused (login lost; see scout.refresh)` };
+    }
+    let freshId: string | null = null;
+    if (fresh) {
+      if (!freshRole) return { outcome: 'nothing_found', summary: 'fresh_account needs target.account_creation.roles' };
+      try { freshId = (await takeFreshAccount(ctx, freshRole)).id; } catch (e) {
+        if (e instanceof AccountCreationError) return { outcome: 'nothing_found', summary: `no fresh ${freshRole} account: ${e.message}` };
+        throw e;
+      }
+    }
+    const accountId = freshId ?? p.account ?? null;
+    const role = accountFor(ctx, accountId).role;
+    if (ctx.controls.accountRolePaused(role)) {
+      if (freshId) queueRetire(ctx, freshId, ctx.actor);
+      return { outcome: 'nothing_found', summary: `crawlers for account role ${role} are paused (login lost; see scout.refresh)` };
+    }
 
     const tasks = JSON.parse(route.tasks) as string[];
     const pinned = ctx.config.discovery.pinned_flows.find((f) => f.start === route.path_template);
     const task = p.task ?? pinned?.task ?? tasks[Math.floor(rand() * tasks.length)] ?? `Use the ${route.title ?? route.path_template} page the way a customer would`;
     const discoveryRun = ctx.db.repos.runs.start({ jobId: job.id, role: 'crawl.ui.browser', mode });
-    const bj = await openBrowserJob(ctx, { runId: discoveryRun, actor: ctx.actor, accountId: p.account ?? null });
+    let bj: Awaited<ReturnType<typeof openBrowserJob>>;
+    try {
+      bj = await openBrowserJob(ctx, { runId: discoveryRun, actor: ctx.actor, accountId });
+    } catch (e) {
+      if (freshId) queueRetire(ctx, freshId, ctx.actor);
+      throw e;
+    }
     let stored = 0; let dropped = 0;
     try {
       await bj.session.navigate(route.path_template).catch((e) => { throw new JobFailure(`start route ${route.path_template}: ${(e as Error).message}`); });
       ctx.db.repos.routes.visited(route.id, iso(ctx.clock.now()));
       const signalsSoFar = bj.hub.all.map((s) => ({ kind: s.kind, title: s.title, observed: s.observed, evidence_ids: s.evidenceIds }));
       const res = await runRole(ctx, {
-        role: 'crawl_ui', job, signal: ctx.signal, mode, handlers: bj.handlers(),
+        role: 'crawl_ui', job, signal: ctx.signal, mode, handlers: bj.handlers(), accountRole: bj.account.role,
         slots: {
           job_json: JSON.stringify({ job_id: job.id, account_role: bj.account.role, start_route: route.path_template,
             step_budget: ctx.config.crawl.steps_per_run, allowed_hosts: ctx.config.target.allowed_hosts, seed }),
@@ -132,6 +160,7 @@ export const crawlUiHandler: JobHandler = {
         summary: `route ${route.path_template}, mode ${mode}, seed ${seed}: ${stored} finding(s), ${dropped} dropped without evidence` };
     } finally {
       await bj.close();
+      if (freshId) queueRetire(ctx, freshId, ctx.actor);
     }
   },
 };

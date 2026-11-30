@@ -15,9 +15,10 @@ import { Facts, parseFactValue, type FactKind, type FactRow, type ProposeFact } 
 import { addressOf, notifySinks, runSteps } from '../jobs/crawl-notify.ts';
 import type { JobContext } from '../jobs/types.ts';
 import { JobFailure } from '../jobs/types.ts';
+import type { TestAccount } from '@basset/plugin-api';
 import { iso } from '../clock.ts';
 import { writeNotes } from './notes.ts';
-import { isPlaceholder } from './placeholders.ts';
+import { isPlaceholder, placeholdersIn } from './placeholders.ts';
 import { syncLogin } from './recipe.ts';
 import { saveSession, sessionReuse } from '../auth/sessions.ts';
 
@@ -36,7 +37,7 @@ export interface ScoutSummary {
 
 type Recipe = NonNullable<ScoutResult['login_recipe']>;
 
-function onAllowedHost(value: string, allowed: string[], base: string): boolean {
+export function onAllowedHost(value: string, allowed: string[], base: string): boolean {
   if (value.startsWith('/')) return true;
   try { const u = new URL(value, base); return allowed.includes(u.host) || allowed.includes(u.hostname); } catch { return false; }
 }
@@ -64,7 +65,11 @@ export function validateScout(r: ScoutResult, o: { role: string; runEvidence: Re
       if (s.action === 'type') return !isPlaceholder(s.value);
       return !(isPlaceholder(s.value) || onAllowedHost(s.value, o.allowedHosts, o.baseUrl));
     });
-    if (bad) rejected.push({ what: 'login_recipe', reason: `step value "${bad.value}" is neither a placeholder nor a path on an allowed host` });
+    const acct = rec.steps.find((s) => s.action === 'wait_until' || s.action === 'capture');
+    const foreign = rec.steps.find((s) => s.value && placeholdersIn(s.value).some((n) => n.startsWith('new.') || n.startsWith('target.')));
+    if (foreign) rejected.push({ what: 'login_recipe', reason: `a login recipe cannot use ${foreign.value} (account creation placeholders)` });
+    else if (acct) rejected.push({ what: 'login_recipe', reason: `a login recipe cannot use ${acct.action} (account creation recipes only)` });
+    else if (bad) rejected.push({ what: 'login_recipe', reason: `step value "${bad.value}" is neither a placeholder nor a path on an allowed host` });
     else if (rec.steps.some((s) => s.action !== 'goto' && s.action !== 'read_sink' && !s.selector)) rejected.push({ what: 'login_recipe', reason: 'a step needs a selector' });
     else if (cites('login_recipe', rec.evidence_ids)) p('login_recipe', 'login', { method: rec.method, steps: rec.steps }, `signs in by ${rec.method}`);
   }
@@ -237,7 +242,8 @@ function settle(ctx: JobContext, facts: Facts, f: FactRow, v: Verification, summ
 
 /** Facts the scout prompt sees as <known_facts> for a role. */
 export function knownFactsFor(facts: Facts, role: string): string {
-  return JSON.stringify(facts.active(role).filter((f) => f.kind !== 'capability')
+  // Account creation and retire recipes go only to the account scout (design addendum 49).
+  return JSON.stringify(facts.active(role).filter((f) => !['capability', 'account_recipe', 'retire_recipe'].includes(f.kind))
     .map((f) => ({ fact_key: f.key, kind: f.kind, value: parseFactValue(f) })));
 }
 
@@ -246,11 +252,16 @@ export interface RunScoutOptions {
   reason?: string | null;
   /** The capability probe's results, as text for <capabilities>. Default: active capability facts. */
   probeResults?: string;
+  /**
+   * Learn the login with this account instead of the role's configured one: an account Basset just
+   * created for a role that has no login recipe yet (design addendum 49).
+   */
+  account?: TestAccount;
 }
 
 /** Runs the scout for one account role, then validates, verifies and activates what it found. */
 export async function runScout(ctx: JobContext, role: string, o: RunScoutOptions = {}): Promise<ScoutSummary> {
-  const account = ctx.config.target.accounts.find((a) => a.role === role);
+  const account = o.account ?? ctx.config.target.accounts.find((a) => a.role === role);
   if (!account) throw new JobFailure(`no test account has role ${role}`);
   const facts = new Facts(ctx.db, ctx.secrets ?? []);
   const summary: ScoutSummary = { role, runId: null, outcome: 'failed', refusal: null, proposed: 0, activated: [], unverified: [], rejected: [], loginActive: false };
@@ -259,7 +270,7 @@ export async function runScout(ctx: JobContext, role: string, o: RunScoutOptions
   const flowId = ctx.config.scout.notify_probe[role];
   const flow = flowId ? ctx.config.notifications.flows.find((f) => f.id === flowId) : undefined;
   const browserRun = ctx.db.repos.runs.start({ jobId: ctx.job.id, role: 'scout.browser', mode: role });
-  const bj = await openBrowserJob(ctx, { runId: browserRun, actor: ctx.actor, accountId: account.id, login: false, scout: true, environment: false });
+  const bj = await openBrowserJob(ctx, { runId: browserRun, actor: ctx.actor, accountId: account.id, account, login: false, scout: true, environment: false });
   const jobStart = new Date();
   let result: ScoutResult | null = null;
   try {

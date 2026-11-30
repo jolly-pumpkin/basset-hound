@@ -73,6 +73,10 @@ export async function reviewFacts(ctx: CoreContext, ask: (q: string) => Promise<
   io.err(`\n${todo.length} scout fact(s) to review. Proposed: [a]pprove [r]eject [e]dit [s]kip [q]uit. Active: [k]eep [r]eject [e]dit [s]kip [q]uit.`);
   for (const f of todo) {
     io.err(`\n${f.status.toUpperCase()} ${f.kind} (${f.account_role ?? 'all roles'}) ${f.key}\n  ${describeFact(f)}\n  ${f.verify_detail ?? 'not verified yet'}`);
+    if (f.kind === 'retire_recipe' && f.status === 'proposed') {
+      io.err('  WARNING: this recipe deactivates or deletes users. Approving it lets Basset replay it on accounts it created\n'
+        + '  (only ids in provisioned_accounts, only when the row shows the account\'s label or username), including clicks on denylisted controls.');
+    }
     const a = (await ask(f.status === 'proposed' ? 'approve? ' : 'keep? ')).toLowerCase();
     if (a === 'q') break;
     if (a === 'r') {

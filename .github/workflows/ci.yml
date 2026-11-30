@@ -86,7 +86,7 @@ jobs:
         run: |
           bun run build
           # Email goes to Mailpit; SMS to Basset's SMS webhook (listening while crawl.notify runs).
-          (DEMO_TEST_ENDPOINTS=1 SMTP_URL=smtp://localhost:1025 SMS_WEBHOOK_URL=http://127.0.0.1:4318/sms bun run start > /tmp/demo.log 2>&1 &)
+          (DEMO_TEST_ENDPOINTS=1 DEMO_ADMIN_USERS=1 SMTP_URL=smtp://localhost:1025 SMS_WEBHOOK_URL=http://127.0.0.1:4318/sms bun run start > /tmp/demo.log 2>&1 &)
           for i in $(seq 1 60); do curl -sf http://localhost:3100/login > /dev/null && break; sleep 1; done
       - run: bun run test:browser
         env:

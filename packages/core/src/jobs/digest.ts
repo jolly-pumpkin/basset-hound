@@ -1,5 +1,7 @@
 // digest (technical design, "Jobs"): a daily summary, plus the weekly flaky digest, posted through
 // the notifier. The weekly part is added when none was posted in the last 7 days (design addendum 44).
+import { creationPaused } from '../accounts/provision.ts';
+import { ProvisionedAccounts } from '../accounts/store.ts';
 import { iso } from '../clock.ts';
 import { spendToday } from '../metrics.ts';
 import { notify } from '../notifier.ts';
@@ -10,6 +12,17 @@ export const DIGEST_KEYS = { lastDaily: 'digest:last_daily', lastWeekly: 'digest
 export interface Digest { text: string; weekly: boolean }
 
 const count = (ctx: CoreContext, sql: string, p: Record<string, string> = {}) => ctx.db.get<{ n: number }>(sql, p)?.n ?? 0;
+
+/** Created accounts a person must clean up by hand (design addendum 49). Nothing when account creation is off. */
+function accountLines(ctx: CoreContext): string[] {
+  if (!ctx.config.target.account_creation.enabled) return [];
+  const rows = new ProvisionedAccounts(ctx.db).list({ status: ['orphaned', 'retire_failed'] });
+  const paused = creationPaused(ctx);
+  return [
+    `Created accounts to clean up by hand: ${rows.length ? rows.slice(0, 10).map((r) => `${r.id} (${r.role}, ${r.status}, label ${r.label})`).join('; ') + (rows.length > 10 ? '; ...' : '') : 'none'}`,
+    ...(paused ? [`Account creation paused: ${paused.reason} (basset accounts resume)`] : []),
+  ];
+}
 
 export function buildDigest(ctx: CoreContext, now = ctx.clock.now()): Digest {
   const since = ctx.db.repos.settings.get<string>(DIGEST_KEYS.lastDaily) ?? iso(new Date(now.getTime() - 24 * 3600_000));
@@ -33,6 +46,7 @@ export function buildDigest(ctx: CoreContext, now = ctx.clock.now()): Digest {
     `Merged since the last digest: ${merged}${regressions ? `; ${regressions} still present after merge (new tickets)` : ''}`,
     `Spend today: $${spend.toFixed(2)} of $${ctx.config.limits.daily_spend_usd.toFixed(2)}`,
     `Paused: ${paused.length ? paused.join(', ') : 'nothing'}`,
+    ...accountLines(ctx),
     `Scout facts changed: ${facts.length ? facts.map((f) => { const d = f.detail ? JSON.parse(f.detail) as { kind?: string; key?: string; role?: string } : {}; return `${f.action === 'fact.activated' ? '+' : '-'}${d.kind ?? ''} ${d.key ?? ''}${d.role ? ` (${d.role})` : ''}`; }).join(', ') : 'none'}`,
   ];
   const lastWeekly = ctx.db.repos.settings.get<string>(DIGEST_KEYS.lastWeekly);

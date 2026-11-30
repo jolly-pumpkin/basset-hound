@@ -31,6 +31,20 @@ Every key `basset.yaml` accepts, with its type and default. Unknown keys are err
 | `target.accounts[].email` | string |  |  |  |
 | `target.accounts[].phone` | string |  |  |  |
 | `target.accounts[].locale` | string |  | `"en-US"` |  |
+| `target.account_creation` | section |  |  |  |
+| `target.account_creation.enabled` | boolean |  | `false` |  |
+| `target.account_creation.creator_role` | string | null |  | `null` |  |
+| `target.account_creation.task` | string |  | `"Create one test account for the given role through the app's own UI"` |  |
+| `target.account_creation.start` | string | null |  | `null` |  |
+| `target.account_creation.roles` | list of string |  | `[]` |  |
+| `target.account_creation.credentials` | `app` \| `basset` |  | `"app"` |  |
+| `target.account_creation.populate_timeout_s` | integer (>0..) |  | `600` |  |
+| `target.account_creation.email_template` | string | null |  | `null` |  |
+| `target.account_creation.username_template` | string | null |  | `null` |  |
+| `target.account_creation.max_live` | integer (0..) |  | `10` |  |
+| `target.account_creation.max_per_day` | integer (0..) |  | `20` |  |
+| `target.account_creation.ttl_h` | number (>0..) |  | `168` |  |
+| `target.account_creation.pool` | map string → integer (0..) |  | `{}` |  |
 | `target.denylist` | section |  |  |  |
 | `target.denylist.selectors` | list of string |  | `["[data-danger]"]` |  |
 | `target.denylist.routes` | list of string |  | `[]` |  |
@@ -48,11 +62,12 @@ Every key `basset.yaml` accepts, with its type and default. Unknown keys are err
 | `discovery.explore.max_depth` | integer (>0..) |  | `4` |  |
 | `discovery.explore.max_pages` | integer (>0..) |  | `500` |  |
 | `crawl` | section |  |  |  |
-| `crawl.surfaces` | list of object |  | `[{"id":"app","routes":["/**"],"runs_per_day":2}]` |  |
+| `crawl.surfaces` | list of object |  | `[{"id":"app","routes":["/**"],"runs_per_day":2,"fresh_account":false}]` |  |
 | `crawl.surfaces[]` | section |  |  |  |
 | `crawl.surfaces[].id` | string | yes |  |  |
 | `crawl.surfaces[].routes` | list of string | yes |  |  |
 | `crawl.surfaces[].runs_per_day` | integer (0..) | yes |  |  |
+| `crawl.surfaces[].fresh_account` | boolean |  | `false` |  |
 | `crawl.modes` | list of `functional` \| `console` \| `usability` \| `visual` |  | `["functional","console","usability","visual"]` |  |
 | `crawl.steps_per_run` | integer (>0..) |  | `40` |  |
 | `crawl.slow_ms` | integer (>0..) |  | `7000` |  |
@@ -160,8 +175,9 @@ Every key `basset.yaml` accepts, with its type and default. Unknown keys are err
 | `schedule.guard` | string | null |  | `"0 * * * *"` |  |
 | `schedule.digest` | string | null |  | `"0 17 * * 1-5"` |  |
 | `schedule.housekeeping` | string | null |  | `"0 3 * * *"` |  |
+| `schedule.accounts.maintain` | string | null |  | `"20 * * * *"` |  |
 | `schedule.queue_poll_s` | number (>0..) |  | `30` |  |
-| `concurrency` | map (map.explore, crawl.ui, crawl.notify, probe.timing, classify, fix, verify, revise, recheck, sync, guard, digest, housekeeping, scout.refresh) → integer (0..) |  | `{"crawl.ui":2,"crawl.notify":1,"probe.timing":1,"classify":2,"fix":1,"verify":1,"revise":1,"recheck":1,"map.explore":1,"scout.refresh":1}` |  |
+| `concurrency` | map (map.explore, crawl.ui, crawl.notify, probe.timing, classify, fix, verify, revise, recheck, sync, guard, digest, housekeeping, scout.refresh, accounts.create, accounts.maintain) → integer (0..) |  | `{"crawl.ui":2,"crawl.notify":1,"probe.timing":1,"classify":2,"fix":1,"verify":1,"revise":1,"recheck":1,"map.explore":1,"scout.refresh":1,"accounts.create":1,"accounts.maintain":1}` |  |
 | `limits` | section |  |  |  |
 | `limits.daily_spend_usd` | number (0..) |  | `25` |  |
 | `limits.per_job_spend_usd` | map (scout, explore, crawl_ui, crawl_notify, classify, fix, revise, review_pr) → number (0..) |  | `{"crawl_ui":1.5,"classify":0.3,"fix":5}` |  |

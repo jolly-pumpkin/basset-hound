@@ -8,7 +8,9 @@ export const REFUSAL_CODES = ['AUTH_WALL', 'OFF_ALLOWLIST', 'REAL_DATA', 'DESTRU
 
 const evidence = z.array(z.string());
 
-export const RECIPE_ACTIONS = ['goto', 'click', 'type', 'wait_for', 'read_sink'] as const;
+// wait_until and capture are for account creation recipes (scout.account, design addendum 49);
+// a login recipe that uses them is rejected by code.
+export const RECIPE_ACTIONS = ['goto', 'click', 'type', 'wait_for', 'read_sink', 'wait_until', 'capture'] as const;
 
 export const result = z.strictObject({
   login_recipe: z.strictObject({

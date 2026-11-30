@@ -20,6 +20,21 @@ target:
   #   dir: ./.basset/sessions      # 0700 dir, 0600 files; never inside a workdir, evidence or notes
   #   max_age_h: 24                # log in again after this even if the session still works
   #   login_timeout_s: 120         # per-step login wait: time to approve the push
+  # Learned account creation (off by default). basset init learns how an admin creates a test account
+  # in the app's own UI, code verifies it, and later runs replay it with no model:
+  # account_creation:
+  #   enabled: true
+  #   creator_role: admin            # signs in as this configured account (null = logged-out signup)
+  #   task: "Open the servicing admin page, open the test account generator, fill out the modal, wait until the new account appears in the test account table, then read its username and password from that row"
+  #   start: /servicing/admin
+  #   roles: [member]                # one recipe per role
+  #   credentials: app               # app: read them back from the page; basset: type generated ones
+  #   populate_timeout_s: 600        # longest wait for an asynchronous generator
+  #   email_template: null           # credentials: basset only, e.g. "basset+{{rand}}@sink.test"
+  #   max_live: 10
+  #   max_per_day: 20
+  #   ttl_h: 168                     # retired after this (the retire recipe needs your approval)
+  #   pool: { member: 0 }            # accounts kept ready per role
   accounts:                        # test accounts only
     - { id: member, role: member, username: '${DEMO_MEMBER_USER}', password: '${DEMO_MEMBER_PASS}',
         email: member@sink.test, phone: '+15005550006', locale: en-US }

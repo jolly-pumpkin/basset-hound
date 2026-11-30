@@ -14,6 +14,7 @@ import { scoutRefreshHandler } from './scout-refresh.ts';
 import { digestHandler } from './digest.ts';
 import { housekeepingHandler } from './housekeeping.ts';
 import { recheckHandler } from './recheck.ts';
+import { accountsCreateHandler, accountsMaintainHandler } from './accounts.ts';
 import type { JobHandler } from './types.ts';
 
 const MILESTONE: Record<string, string> = {
@@ -57,6 +58,8 @@ export function defaultRegistry(): JobRegistry {
   r.register(digestHandler);
   r.register(housekeepingHandler);
   r.register(recheckHandler);
+  r.register(accountsCreateHandler);
+  r.register(accountsMaintainHandler);
   r.register(echoHandler);
   return r;
 }

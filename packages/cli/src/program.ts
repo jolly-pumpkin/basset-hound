@@ -7,6 +7,8 @@ import {
   metrics, parseSince, pluginsFor, runProbe, runScout, runRepoScout, notesFor, importNotes, writeNotes, type ScoutSummary, type JobContext, type ProbeCheck, type ProbeOptions, type ProbeResult,
   JobFailedError, loadConfig, PausedError, renderPrompt, startDaemon, tick, UserError, WorkerPool,
   type CoreContext, type JobRow, type JobRegistry, type LoadedConfig,
+  accountScoutLines, accountSecretPath, createAccount, creationPaused, markRetiredByHand, ProvisionedAccounts, resumeCreation, retireAccount,
+  runAccountScout, type AccountScoutSummary, type RetireResult,
 } from '@basset/core';
 import { ALL_CASES, reportMarkdown, runSuite, writeReport } from '@basset/conformance';
 import { readTemplate, readModeBlocks, slotsIn, type PromptRole } from '@basset/prompts';
@@ -84,6 +86,7 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
   const withContext = async <T>(fn: (ctx: CoreContext, loaded: LoadedConfig) => Promise<T> | T,
     opts: { runner?: 'docker' | 'local' } = {}): Promise<T> => {
     const loaded = loadConfig(g().config);
+    for (const w of loaded.warnings ?? []) io.err(`warning: ${w}`);
     const ctx = deps.context ? deps.context(loaded)
       : createContext(loaded.config, { secrets: loaded.secrets, baseDir: loaded.dir, runner: opts.runner });
     try {
@@ -139,6 +142,28 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     }
   };
 
+  /** The account scout pass (design addendum 49) for each role; never throws for a role that fails. */
+  const accountsPass = async (ctx: CoreContext, roles: string[], reason: string) => {
+    const lines: string[] = [];
+    const summaries: AccountScoutSummary[] = [];
+    for (const role of roles) {
+      const { jc, finish } = cliJob(ctx, 'scout.refresh', role);
+      jc.params = { accounts: true, reason };
+      try {
+        const s = await runAccountScout(jc, role, { reason });
+        summaries.push(s);
+        lines.push(...accountScoutLines(s));
+        for (const r of s.rejected) lines.push(`         rejected ${r.what}: ${r.reason}`);
+        finish();
+      } catch (e) {
+        finish(e as Error);
+        lines.push(`accounts ${role}: failed: ${(e as Error).message.split('\n')[0]}`,
+          `accounts ${role}: account creation is optional; fix the above and rerun \`basset scout --accounts --role ${role}\``);
+      }
+    }
+    return { lines, summaries };
+  };
+
   program.command('init')
     .description('Validate config, create basset.db, run migrations, check plugins, run the scout (capability probe, then one scout run per account role), run discovery, then open the combined review')
     .option('--no-explore', 'skip the breadth-first crawl and explore calls (seeds, sitemap and route sources only)')
@@ -169,6 +194,10 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
           if (lost.length) {
             throw new UserError(`the scout could not verify how ${lost.join(', ')} sign(s) in, and target.auth is not configured:\n${scoutLines.join('\n')}\n`
               + 'Review its proposals with `basset notes review`, or configure target.auth (e.g. auth-form-login), then run basset init again.');
+          }
+          // Learned account creation (opt-in): one extra pass after the login scout. Optional, so init still succeeds without it.
+          if (ctx.config.target.account_creation.enabled) {
+            scoutLines.push(...(await accountsPass(ctx, ctx.config.target.account_creation.roles, 'init')).lines);
           }
         } else if (!ctx.config.target.auth) {
           throw new UserError('--no-scout needs target.auth: without the scout there is no verified login recipe for auth-recipe to replay');
@@ -212,10 +241,19 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     .option('--role <r>', 'one account role (default: every role in target.accounts)')
     .option('--probe-only', 'only the capability probe')
     .option('--repo', 'also run the repo scout (needs scout.repo_scout and fix)')
+    .option('--accounts', 'only the account creation pass (target.account_creation), for --role or every role in account_creation.roles')
     .option('--runner <r>', 'where agent roles run: docker (default) or local', 'docker')
-    .action((opts: { role?: string; probeOnly?: boolean; repo?: boolean; runner: string }) => withContext(async (ctx) => {
+    .action((opts: { role?: string; probeOnly?: boolean; repo?: boolean; accounts?: boolean; runner: string }) => withContext(async (ctx) => {
       assertSafeTarget(ctx.config);
       assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
+      if (opts.accounts) {
+        const ac = ctx.config.target.account_creation;
+        if (!ac.enabled) throw new UserError('account creation is off; set target.account_creation.enabled: true in basset.yaml first');
+        if (opts.role && !ac.roles.includes(opts.role)) throw new UserError(`role ${opts.role} is not in target.account_creation.roles (${ac.roles.join(', ')})`);
+        const r = await accountsPass(ctx, opts.role ? [opts.role] : ac.roles, 'manual');
+        emit({ accounts: r.summaries }, () => r.lines.join('\n'));
+        return;
+      }
       const all = [...new Set(ctx.config.target.accounts.map((a) => a.role))];
       if (opts.role && !all.includes(opts.role)) throw new UserError(`no test account has role ${opts.role} (roles: ${all.join(', ')})`);
       const s = await scoutAll(ctx, { roles: opts.role ? [opts.role] : all, probeOnly: opts.probeOnly, repo: opts.repo, reason: 'manual', sandbox: opts.runner === 'docker' });
@@ -288,6 +326,80 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
       if (opts.account || opts.role) pickAccounts(ctx, opts);
       const cleared = clearSessions(ctx, { accountId: opts.account, role: opts.role }, human());
       emit({ cleared }, () => cleared.length ? `cleared ${cleared.join(', ')}` : 'no saved sessions to clear');
+    }));
+
+  const accounts = program.command('accounts').description('Test accounts Basset created (target.account_creation): create, list, retire');
+  const needCreation = (ctx: CoreContext) => {
+    if (!ctx.config.target.account_creation.enabled) throw new UserError('account creation is off; set target.account_creation.enabled: true in basset.yaml first');
+  };
+  accounts.command('create')
+    .description('Create one account now by replaying the verified creation recipe (no model); prints its id, never its password')
+    .requiredOption('--role <r>', 'the account role to create')
+    .action((opts: { role: string }) => withContext(async (ctx) => {
+      needCreation(ctx);
+      assertSafeTarget(ctx.config);
+      assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
+      const { jc, finish } = cliJob(ctx, 'accounts.create', opts.role);
+      try {
+        const c = await createAccount(jc, opts.role, { handOut: true });
+        finish();
+        emit({ id: c.row.id, role: c.row.role, label: c.row.label, notify: Boolean(c.row.notify) },
+          () => `created ${c.row.role} account ${c.row.id} (label ${c.row.label}); credentials are in ${accountSecretPath(ctx, c.row.id)} (mode 0600)${c.row.notify ? '' : '\nits email is not on the sink allowlist: Basset will never send it mail'}`);
+      } catch (e) {
+        finish(e as Error);
+        throw new UserError((e as Error).message);
+      }
+    }));
+  accounts.command('list')
+    .description('Accounts Basset created: id, role, status, age, label and username (never passwords); orphans need removing by hand')
+    .option('--all', 'include retired accounts')
+    .action((opts: { all?: boolean }) => withContext((ctx) => {
+      const now = ctx.clock.now().getTime();
+      const rows = new ProvisionedAccounts(ctx.db).list().filter((r) => opts.all || r.status !== 'retired').map((r) => ({
+        id: r.id, role: r.role, status: r.status, age_h: ((now - Date.parse(r.created_at)) / 3_600_000).toFixed(1), label: r.label,
+        username: r.username ?? '', notify: r.notify ? 'yes' : 'no',
+      }));
+      const orphans = rows.filter((r) => r.status === 'orphaned' || r.status === 'retire_failed').length;
+      const paused = creationPaused(ctx);
+      emit({ accounts: rows, paused }, () => [table(rows, ['id', 'role', 'status', 'age_h', 'label', 'username', 'notify']),
+        ...(orphans ? [`${orphans} account(s) need removing by hand (find them by label or username), then \`basset accounts retire <id> --by-hand\``] : []),
+        ...(paused ? [`account creation is paused: ${paused.reason} (\`basset accounts resume\`)`] : [])].join('\n'));
+    }));
+  accounts.command('retire [id]')
+    .description('Retire an account Basset created by replaying the approved retire recipe (never a configured account)')
+    .option('--expired', 'every account past target.account_creation.ttl_h (and exposed ones)')
+    .option('--by-hand', 'you removed it in the app yourself: mark it retired and delete its credentials')
+    .action((id: string | undefined, opts: { expired?: boolean; byHand?: boolean }) => withContext(async (ctx) => {
+      if (!id && !opts.expired) throw new UserError('give an account id or --expired');
+      if (opts.byHand) {
+        if (!id) throw new UserError('--by-hand needs an account id');
+        try { markRetiredByHand(ctx, id, human()); } catch (e) { throw new UserError((e as Error).message); }
+        emit({ id, status: 'retired' }, () => `marked ${id} retired; its credentials file is deleted`);
+        return;
+      }
+      needCreation(ctx);
+      assertSafeTarget(ctx.config);
+      const { jc, finish } = cliJob(ctx, 'accounts.maintain', null);
+      try {
+        const store = new ProvisionedAccounts(ctx.db);
+        const ttl = ctx.config.target.account_creation.ttl_h * 3_600_000;
+        const now = ctx.clock.now().getTime();
+        const ids = id ? [id] : store.list({ status: ['live', 'exposed', 'pending', 'orphaned', 'retire_failed'] })
+          .filter((r) => r.status === 'exposed' || now - Date.parse(r.created_at) > ttl).map((r) => r.id);
+        const results: RetireResult[] = [];
+        for (const x of ids) results.push(await retireAccount(jc, x));
+        finish();
+        emit({ results }, () => results.length ? results.map((r) => `${r.id}: ${r.status} (${r.detail})`).join('\n') : 'nothing to retire');
+      } catch (e) {
+        finish(e as Error);
+        throw new UserError((e as Error).message);
+      }
+    }));
+  accounts.command('resume')
+    .description('Clear the pause a REAL_DATA refusal put on account creation')
+    .action(() => withContext((ctx) => {
+      const was = resumeCreation(ctx, human());
+      emit({ resumed: was }, () => was ? 'account creation resumed' : 'account creation was not paused');
     }));
 
   const map = program.command('map').description('The site map: routes, candidate tasks, denylist proposals');

@@ -1,4 +1,5 @@
 // Test accounts for the demo app. Fixture credentials only; never real.
+import { activeGenerated } from './generated';
 export interface DemoUser {
   id: string; email: string; password: string; firstName: string; role: 'member' | 'admin';
   locale: 'en-US' | 'fr-FR'; phone: string | null;
@@ -11,10 +12,16 @@ export const USERS: DemoUser[] = [
     locale: 'fr-FR', phone: null },
 ];
 
+/** Configured users plus accounts made by the test account generator (DEMO_ADMIN_USERS=1). */
+function allUsers(): DemoUser[] {
+  return [...USERS, ...activeGenerated().map((g): DemoUser => ({ id: g.id, email: g.username!, password: g.password!,
+    firstName: 'Test', role: g.role, locale: 'en-US', phone: null }))];
+}
+
 export function findUser(email: string, password: string): DemoUser | undefined {
-  return USERS.find((u) => u.email === email && u.password === password);
+  return allUsers().find((u) => u.email === email && u.password === password);
 }
 
 export function userById(id: string | undefined): DemoUser | undefined {
-  return USERS.find((u) => u.id === id);
+  return allUsers().find((u) => u.id === id);
 }

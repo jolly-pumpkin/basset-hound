@@ -14,7 +14,9 @@ export interface ClockFire { kind: string; slot: string; created: boolean }
 export function cronFor(ctx: CoreContext, kind: string): Cron | null {
   // The weekly scout refresh has its own cron in the scout section (scout.refresh_cron).
   const expr = kind === 'scout.refresh' ? (ctx.config.scout.enabled ? ctx.config.scout.refresh_cron : null)
-    : (ctx.config.schedule as Record<string, unknown>)[kind];
+    // accounts.maintain runs only with target.account_creation on (design addendum 49).
+    : kind === 'accounts.maintain' && !ctx.config.target.account_creation.enabled ? null
+      : (ctx.config.schedule as Record<string, unknown>)[kind];
   if (typeof expr !== 'string' || !expr) return null;
   return new Cron(expr, { timezone: ctx.config.schedule.tz, paused: true });
 }

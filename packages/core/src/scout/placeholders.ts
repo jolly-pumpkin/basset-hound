@@ -6,8 +6,12 @@ import { parseMessage } from '@basset/notify';
 import type { TestAccount } from '@basset/plugin-api';
 import type { NotifySinks } from '../jobs/crawl-notify.ts';
 
+// new.* are the values the core generates for a test account it creates, target.* the created
+// account a retire recipe acts on (design addendum 49); only the account scout and the core's
+// creation and retire replays can fill them.
 export const PLACEHOLDERS = ['account.username', 'account.password', 'account.email', 'sink.latest_link',
-  'sink.latest_code', 'totp'] as const;
+  'sink.latest_code', 'totp', 'new.email', 'new.username', 'new.password', 'new.display_name', 'new.label',
+  'target.username', 'target.email', 'target.label'] as const;
 export type Placeholder = (typeof PLACEHOLDERS)[number];
 
 const PH = /\{\{\s*([a-z_.]+)\s*\}\}/g;
@@ -25,8 +29,24 @@ export function placeholdersIn(text: string): string[] {
   return [...text.matchAll(PH)].map((m) => m[1]!);
 }
 
+/** Values the core generated for one account it is creating (accounts/values.ts). */
+export interface NewAccountValues {
+  label: string;
+  display_name: string;
+  email?: string;
+  username?: string;
+  password?: string;
+}
+
+/** The created account a retire recipe targets: non-secret identifiers only. */
+export interface RetireTarget { label: string; username: string | null; email: string | null }
+
 export interface SubstituteDeps {
   account: TestAccount;
+  /** {{new.*}}: only while creating an account. */
+  newAccount?: NewAccountValues | null;
+  /** {{target.*}}: only while retiring a created account. */
+  target?: RetireTarget | null;
   /** Message sinks, for {{sink.latest_link}} / {{sink.latest_code}}. */
   sinks?: NotifySinks | null;
   /** Only messages received after this count. */
@@ -78,6 +98,18 @@ export async function substitute(text: string, d: SubstituteDeps): Promise<strin
       }
       case 'totp':
         throw new PlaceholderError('{{totp}} cannot be filled: basset.yaml holds no TOTP seed for test accounts');
+      case 'new.email': case 'new.username': case 'new.password': case 'new.display_name': case 'new.label': {
+        const v = d.newAccount?.[n.slice(4) as keyof NewAccountValues];
+        if (!d.newAccount) throw new PlaceholderError(`{{${n}}} can only be used while creating an account`);
+        if (!v) throw new PlaceholderError(`{{${n}}} has no value: with target.account_creation.credentials: app the app chooses it, so capture it instead`);
+        values[n] = v; break;
+      }
+      case 'target.username': case 'target.email': case 'target.label': {
+        if (!d.target) throw new PlaceholderError(`{{${n}}} can only be used while retiring an account Basset created`);
+        const v = d.target[n.slice(7) as keyof RetireTarget];
+        if (!v) throw new PlaceholderError(`the account being retired has no ${n.slice(7)}`);
+        values[n] = v; break;
+      }
       default:
         throw new PlaceholderError(`unknown placeholder {{${n}}}`);
     }
@@ -89,6 +121,22 @@ export async function substitute(text: string, d: SubstituteDeps): Promise<strin
  * Substitution limited to the account's own fields (no sink, no TOTP): what a login recipe may use
  * when it is replayed by the auth-recipe plugin, which has no message sink.
  */
+/**
+ * Fills the non-secret placeholders a selector may hold: {{new.label}} while creating an account,
+ * {{target.label}} / {{target.username}} / {{target.email}} while retiring one. Anything else is
+ * refused, so a selector never carries a secret.
+ */
+export function fillSelector(selector: string, o: { label?: string | null; target?: RetireTarget | null }): string {
+  return selector.replace(PH, (m, n: string) => {
+    if (n === 'new.label' && o.label) return o.label;
+    if (n.startsWith('target.') && o.target) {
+      const v = o.target[n.slice(7) as keyof RetireTarget];
+      if (v) return v;
+    }
+    throw new PlaceholderError(`${m} cannot be used in this selector`);
+  });
+}
+
 export function substituteAccount(text: string, account: TestAccount): string {
   return text.replace(PH, (m, n: string) => {
     if (n === 'account.username') return account.username;

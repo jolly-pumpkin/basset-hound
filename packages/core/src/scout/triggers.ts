@@ -13,7 +13,24 @@ export const REFRESH_WANTED = 'scout.refresh_wanted';
 export const lastRefreshKey = (role: string) => `scout.refresh_last:${role}`;
 const AUTH_CODES = ['AUTH_WALL', 'SESSION_LOST'];
 
-export interface RefreshTrigger { role: string; reason: string }
+export interface RefreshTrigger { role: string; reason: string; /** Re-learn account creation only (design addendum 49). */ accounts?: boolean }
+
+export const lastAccountRefreshKey = (role: string) => `scout.refresh_last:accounts:${role}`;
+/** account.create_failed events for a role since its last account refresh that queue one. */
+export const ACCOUNT_REFRESH_AFTER_FAILURES = 2;
+
+/** Two failed creations for a role since its last account refresh queue scout.refresh for account creation only. */
+export function accountRefreshTriggers(ctx: CoreContext): RefreshTrigger[] {
+  const a = ctx.config.target.account_creation;
+  if (!ctx.config.scout.enabled || !a.enabled) return [];
+  const out: RefreshTrigger[] = [];
+  for (const role of a.roles) {
+    const after = ctx.db.repos.settings.get<string>(lastAccountRefreshKey(role)) ?? '';
+    const n = ctx.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM audit_log WHERE action = 'account.create_failed' AND subject = :role AND at > :after`, { role, after })?.n ?? 0;
+    if (n >= ACCOUNT_REFRESH_AFTER_FAILURES) out.push({ role, reason: `account creation failed ${n} times`, accounts: true });
+  }
+  return out;
+}
 
 export function scoutRefreshTriggers(ctx: CoreContext, now = ctx.clock.now()): RefreshTrigger[] {
   if (!ctx.config.scout.enabled) return [];
@@ -49,5 +66,14 @@ export function enqueueScoutRefresh(ctx: CoreContext, actor = 'scheduler'): stri
     }
   }
   if (done.length || ctx.db.repos.settings.get(REFRESH_WANTED)) ctx.db.repos.settings.delete(REFRESH_WANTED);
+  for (const t of accountRefreshTriggers(ctx)) {
+    const r = ctx.queue.enqueue({ kind: 'scout.refresh', subject: t.role, dedupeKey: `scout.refresh:accounts:${t.role}`,
+      params: { reason: t.reason, accounts: true }, createdBy: actor });
+    ctx.db.repos.settings.set(lastAccountRefreshKey(t.role), iso(ctx.clock.now()));
+    if (r.created) {
+      ctx.db.repos.audit.insert({ actor, action: 'guard.scout_refresh', subject: t.role, detail: { reason: t.reason, accounts: true } });
+      done.push(`accounts:${t.role}`);
+    }
+  }
   return done;
 }

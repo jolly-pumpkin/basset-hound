@@ -1,6 +1,7 @@
 // Runs one role on its configured harness: renders the prompt, records the run (prompt hash,
 // harness, model, usage, transcript as evidence), attaches the run's MCP backends with a role
 // token, and returns the validated envelope. Job handlers decide what to do with the result.
+import { pauseCreation } from './accounts/provision.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -147,6 +148,10 @@ export async function runRole(ctx: CoreContext, o: RoleRunOptions): Promise<Role
     transcript_uri: res.transcriptPath ? pathToFileURL(res.transcriptPath).href : null,
     result_json: res.envelope ? JSON.stringify(res.envelope.result) : null,
   });
+  // A REAL_DATA refusal from any run stops account creation until a person clears it (design addendum 49).
+  if (res.envelope?.refusal?.code === 'REAL_DATA' && config.target.account_creation.enabled) {
+    pauseCreation(ctx, `a ${o.role} run (${runId}) refused REAL_DATA`, `job:${o.job.id}`);
+  }
   return { runId, outcome, envelope: res.envelope, harness: res, evidenceIds };
 }
 

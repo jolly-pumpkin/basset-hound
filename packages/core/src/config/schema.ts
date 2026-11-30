@@ -5,11 +5,12 @@ import { z } from 'zod';
 const obj = z.strictObject;
 
 export const JOB_KINDS = ['map.explore', 'crawl.ui', 'crawl.notify', 'probe.timing', 'classify', 'fix',
-  'verify', 'revise', 'recheck', 'sync', 'guard', 'digest', 'housekeeping', 'scout.refresh'] as const;
+  'verify', 'revise', 'recheck', 'sync', 'guard', 'digest', 'housekeeping', 'scout.refresh', 'accounts.create',
+  'accounts.maintain'] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
 export const CLOCK_KINDS = ['map.explore', 'crawl.ui', 'crawl.notify', 'probe.timing', 'sync', 'guard',
-  'digest', 'housekeeping', 'scout.refresh'] as const;
+  'digest', 'housekeeping', 'scout.refresh', 'accounts.maintain'] as const;
 
 export const CRAWL_MODES = ['functional', 'console', 'usability', 'visual'] as const;
 const LABELS = ['confirmed', 'flaky', 'unconfirmed'] as const;
@@ -37,6 +38,22 @@ const target = obj({
     login_timeout_s: z.number().int().positive().default(15), // per-step wait during login; ~120 for MFA push
   }).prefault({}),
   accounts: z.array(account).min(1),
+  // Learned account creation (design addendum 49). Off: nothing creates accounts, as before.
+  account_creation: obj({
+    enabled: z.boolean().default(false),
+    creator_role: z.string().nullable().default(null),       // role of a configured account that creates; null = logged-out signup
+    task: z.string().default('Create one test account for the given role through the app\'s own UI'),
+    start: z.string().nullable().default(null),               // optional page hint
+    roles: z.array(z.string()).default([]),                   // roles the recipe may create (one recipe each)
+    credentials: z.enum(['app', 'basset']).default('app'),    // app: read back with capture steps; basset: typed from {{new.*}}
+    populate_timeout_s: z.number().int().positive().default(600),   // longest a wait_until step may wait
+    email_template: z.string().nullable().default(null),      // credentials: basset; "basset+{{rand}}@sink.test"
+    username_template: z.string().nullable().default(null),   // credentials: basset; null = the email
+    max_live: z.number().int().nonnegative().default(10),     // Basset-created accounts alive at once, all roles
+    max_per_day: z.number().int().nonnegative().default(20),
+    ttl_h: z.number().positive().default(168),                // retire after this
+    pool: z.record(z.string(), z.number().int().nonnegative()).default({}),   // accounts to keep ready per role
+  }).prefault({}),
   denylist: obj({
     selectors: z.array(z.string()).default(['[data-danger]']),
     routes: z.array(z.string()).default([]),
@@ -54,8 +71,10 @@ const discovery = obj({
 }).prefault({});
 
 const crawl = obj({
-  surfaces: z.array(obj({ id: z.string(), routes: z.array(z.string()), runs_per_day: z.number().int().nonnegative() }))
-    .default([{ id: 'app', routes: ['/**'], runs_per_day: 2 }]),
+  // fresh_account: each run uses a newly created account (target.account_creation), retired afterwards.
+  surfaces: z.array(obj({ id: z.string(), routes: z.array(z.string()), runs_per_day: z.number().int().nonnegative(),
+    fresh_account: z.boolean().default(false) }))
+    .default([{ id: 'app', routes: ['/**'], runs_per_day: 2, fresh_account: false }]),
   modes: z.array(z.enum(CRAWL_MODES)).default([...CRAWL_MODES]),
   steps_per_run: z.number().int().positive().default(40),
   // Fills {{perf.slow_ms}} in the crawl_ui functional mode block (design addendum 7).
@@ -155,12 +174,14 @@ const schedule = obj({
   guard: cron.default('0 * * * *'),
   digest: cron.default('0 17 * * 1-5'),
   housekeeping: cron.default('0 3 * * *'),
+  // Tops up account pools and retires expired created accounts; runs only with target.account_creation.enabled.
+  'accounts.maintain': cron.default('20 * * * *'),
   queue_poll_s: z.number().positive().default(30),
 }).prefault({});
 
 const concurrency = z.partialRecord(z.enum(JOB_KINDS), z.number().int().nonnegative()).default({
   'crawl.ui': 2, 'crawl.notify': 1, 'probe.timing': 1, classify: 2, fix: 1,
-  verify: 1, revise: 1, recheck: 1, 'map.explore': 1, 'scout.refresh': 1,
+  verify: 1, revise: 1, recheck: 1, 'map.explore': 1, 'scout.refresh': 1, 'accounts.create': 1, 'accounts.maintain': 1,
 });
 
 const limits = obj({
@@ -245,6 +266,7 @@ export const configSchema = obj({
   allow_production: z.boolean().default(false),
   review_ui: obj({ port: z.number().int().positive().default(4317) }).prefault({}),
 }).superRefine((c, ctx) => {
+  accountCreationIssues(c).forEach((i) => ctx.addIssue({ code: 'custom', path: ['target', 'account_creation', ...i.path], message: i.message }));
   if (c.fix && !c.scout.repo_scout) {
     for (const k of ['test_cmd', 'single_test_cmd'] as const) {
       if (!c.fix[k]) ctx.addIssue({ code: 'custom', path: ['fix', k], message: `fix.${k} is required unless scout.repo_scout is on` });
@@ -253,6 +275,64 @@ export const configSchema = obj({
 });
 
 export type BassetConfig = z.output<typeof configSchema>;
+
+/** The domain part of an email address or template ("basset+{{rand}}@sink.test" -> "sink.test"). */
+export function emailDomain(address: string): string {
+  return address.slice(address.lastIndexOf('@') + 1).trim().toLowerCase();
+}
+
+/** True when the domain is one of sink_allowlist.email_domains (or a subdomain of one). */
+export function sinkDomainAllowed(domains: readonly string[], domain: string): boolean {
+  const d = domain.toLowerCase();
+  return domains.some((x) => { const a = x.toLowerCase().replace(/^@/, ''); return d === a || d.endsWith(`.${a}`); });
+}
+
+type AccountCreationInput = { target: { accounts: { role: string }[]; account_creation: {
+  enabled: boolean; creator_role: string | null; roles: string[]; credentials: 'app' | 'basset';
+  email_template: string | null; username_template: string | null; pool: Record<string, number> } };
+  notifications: { sink_allowlist: { email_domains: string[] } } };
+
+/** target.account_creation checks (each with a fix-it line), only when the block is enabled. */
+export function accountCreationIssues(c: AccountCreationInput): { path: string[]; message: string }[] {
+  const a = c.target.account_creation;
+  if (!a.enabled) return [];
+  const out: { path: string[]; message: string }[] = [];
+  const roles = new Set(c.target.accounts.map((x) => x.role));
+  if (a.creator_role !== null && !roles.has(a.creator_role)) {
+    out.push({ path: ['creator_role'], message: `creator_role '${a.creator_role}' is not the role of any target.accounts entry; set it to one of ${[...roles].join(', ')}, or null for a logged-out signup` });
+  }
+  if (!a.roles.length) out.push({ path: ['roles'], message: 'roles is empty; list the account roles Basset may create, e.g. [member]' });
+  for (const r of Object.keys(a.pool)) {
+    if (!a.roles.includes(r)) out.push({ path: ['pool', r], message: `pool names role '${r}', which is not in account_creation.roles; add it there or remove it from pool` });
+  }
+  const domains = c.notifications.sink_allowlist.email_domains;
+  if (a.credentials === 'basset') {
+    if (!a.email_template) {
+      out.push({ path: ['email_template'], message: 'credentials: basset needs email_template, e.g. "basset+{{rand}}@<a domain in notifications.sink_allowlist.email_domains>"' });
+    } else if (!a.email_template.includes('@')) {
+      out.push({ path: ['email_template'], message: `email_template "${a.email_template}" is not an email address template` });
+    } else if (!sinkDomainAllowed(domains, emailDomain(a.email_template))) {
+      out.push({ path: ['email_template'], message: `email_template's domain ${emailDomain(a.email_template)} is not in notifications.sink_allowlist.email_domains, so created accounts could receive real mail; add the sink's domain there or change the template` });
+    } else if (!a.email_template.includes('{{rand}}')) {
+      out.push({ path: ['email_template'], message: 'email_template needs {{rand}} so every created account gets its own address' });
+    }
+  } else {
+    for (const k of ['email_template', 'username_template'] as const) {
+      if (a[k]) out.push({ path: [k], message: `${k} applies only to credentials: basset (with credentials: app the app chooses the account's details); remove it` });
+    }
+  }
+  return out;
+}
+
+/** Load-time warnings (printed, not errors). */
+export function configWarnings(c: BassetConfig): string[] {
+  const out: string[] = [];
+  const a = c.target.account_creation;
+  if (a.enabled && a.creator_role && !c.target.session.reuse) {
+    out.push('target.account_creation is on but target.session.reuse is off: every account creation logs the creator in again (and may send an MFA push). Set target.session.reuse: true to log in once per saved session.');
+  }
+  return out;
+}
 export type BassetConfigInput = z.input<typeof configSchema>;
 
 /** JSON Schema for editor completion (`basset config schema`). */
