@@ -29,6 +29,10 @@ if (mode === 'hold') {
     if (!job) { if (queued() === 0) break; continue; }
     if (!queue.complete(job.id, worker!)) throw new Error(`lost lease on ${job.id}`);
     ids.push(job.id);
+    // Stand in for the work a real worker does between claims. Without a gap, the other workers hand
+    // the write lock straight to each other and a worker backing off in SQLite's busy handler (sleeps
+    // of up to 100 ms) can miss every free window, ending with no claims at all on a slow CI runner.
+    await new Promise((r) => setTimeout(r, 1));
   }
   db.close();
   process.stdout.write(JSON.stringify(ids));

@@ -42,7 +42,7 @@ export interface Repos {
     /** Non-state columns only (state belongs to core/board). */
     setReproScript(id: string, uri: string | null): void;
     setExternal(id: string, e: { tracker: string; externalId: string; url: string }): void;
-    /** Tickets changed since `since` (ISO), oldest first (tracker push). */
+    /** Tickets changed at or after `since` (ISO, inclusive: timestamps are millisecond-grained), oldest first (tracker push). */
     changedSince(since: string | null): TicketRow[];
     byExternal(tracker: string, externalId: string): TicketRow | undefined;
   };
@@ -203,7 +203,7 @@ export function createRepos(db: Db): Repos {
           { id, t: e.tracker, x: e.externalId, u: e.url });
       },
       changedSince: (since) => db.all<TicketRow>(
-        `SELECT * FROM tickets ${since ? 'WHERE updated_at > :since' : ''} ORDER BY updated_at, id`, { since }),
+        `SELECT * FROM tickets ${since ? 'WHERE updated_at >= :since' : ''} ORDER BY updated_at, id`, { since }),
       byExternal: (tracker, externalId) => db.get<TicketRow>(
         'SELECT * FROM tickets WHERE external_tracker = :t AND external_id = :x', { t: tracker, x: externalId }),
     },

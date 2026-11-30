@@ -2,7 +2,7 @@
 // decisions through core/board (source tracker), with reasons from their comments.
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createContext, runSync, type CoreContext } from '../src/index.ts';
+import { createContext, runSync, SYNC_KEYS, type CoreContext } from '../src/index.ts';
 import { memoryTracker } from './fixtures/memory-tracker.ts';
 import { classifyActor, seedFinding, silentLog, testConfig, tmpDir } from './helpers.ts';
 
@@ -41,6 +41,23 @@ describe('sync', () => {
     expect(memoryTracker().items.get(id)).toMatchObject({ state: 'triage', title: 'Saved but reverts' });
     expect(ctx.db.repos.tickets.get(id)).toMatchObject({ external_tracker: 'tracker-memory', external_id: '1', external_url: 'memory://1' });
     expect(await runSync(ctx)).toMatchObject({ pushed: 0 });           // nothing changed since
+  });
+
+  it('pushes a ticket that changed in the same millisecond as the push watermark, once', async () => {
+    const ctx = ctxWithTracker(); cleanups.push(ctx.cleanup);
+    const a = triageTicket(ctx, 'a'); const b = triageTicket(ctx, 'b'); const c = triageTicket(ctx, 'c');
+    const mark = at();
+    ctx.db.run('UPDATE tickets SET updated_at = :t WHERE id IN (:a, :b)', { t: mark, a, b });
+    ctx.db.run('UPDATE tickets SET updated_at = :t WHERE id = :c', { t: at(-1000), c });
+    expect(await runSync(ctx)).toMatchObject({ pushed: 3 });
+    expect(ctx.db.repos.settings.get<string>(SYNC_KEYS.lastPush)).toBe(mark);
+    ctx.board.decide(a, 'approve', { actor: 'human:a' });              // a (already pushed at the mark) changes again
+    ctx.board.decide(c, 'approve', { actor: 'human:a' });              // and so does c
+    ctx.db.run('UPDATE tickets SET updated_at = :t WHERE id IN (:a, :c)', { t: mark, a, c });   // in the mark's millisecond
+    expect(await runSync(ctx)).toMatchObject({ pushed: 2 });            // a and c, not b again
+    expect(memoryTracker().items.get(c)!.state).toBe('ready_to_fix');
+    expect(memoryTracker().items.get(a)!.state).toBe('ready_to_fix');
+    expect(await runSync(ctx)).toMatchObject({ pushed: 0 });
   });
 
   it('applies a human move as a Gate 1 decision with the reason from their comment', async () => {
