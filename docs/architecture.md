@@ -280,7 +280,7 @@ Every result is a `verifications` row, and the fixed table (`verify/table.ts`) i
 - `SandboxCommandRunner` runs the setup phase in the role's image (`fix` or `verify`) on a network that reaches only `sandbox.registry_hosts`.
 - It runs verify's checks in the `verify` image with no egress at all.
 - Containers that share a checkout with the host run with umask 000, so the host can commit and push what they wrote.
-- `LocalCommandRunner` is for tests and `--runner local` only.
+- `LocalCommandRunner` is for tests and `--runner local` (trying Basset without Docker; unsandboxed) only.
 
 **The fixer repo** (`fixtures/fixer-repo`, built by `@basset/conformance/fixer-repo`) is the repository CI and H9/H10 fix (addendum 21):
 - It holds the demo app's source without its answer key: no Playwright bug tests, no `expected.yaml`, no product context, and no comment naming a planted bug or decoy. The builder refuses to build if one remains.

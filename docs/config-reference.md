@@ -205,6 +205,7 @@ Every key `basset.yaml` accepts, with its type and default. Unknown keys are err
 | `product_context.needs_design_call` | string | null |  | `null` |  |
 | `sandbox` | section |  |  |  |
 | `sandbox.runtime` | `"docker"` |  | `"docker"` |  |
+| `sandbox.runner` | `docker` \| `local` |  | `"docker"` |  |
 | `sandbox.image_prefix` | string |  | `"basset"` |  |
 | `sandbox.network` | `"per-role"` |  | `"per-role"` |  |
 | `sandbox.cpus` | number (>0..) |  | `2` |  |

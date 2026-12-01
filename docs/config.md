@@ -5,9 +5,10 @@ One file per deployment. `basset config schema` prints the JSON Schema, which yo
 Rules the loader enforces:
 
 - **Unknown keys are errors**, at any depth (exit code 2).
-- **Secrets are never literal.** A string of the form `${NAME}` is read from the environment at load time. Any key whose name contains `token`, `password` or `key` must hold such a reference, or the config is refused. Unset variables are refused too.
+- **Secrets are never literal.** A string of the form `${NAME}` is read from the environment at load time. Any key whose name contains `token`, `password` or `key` must hold such a reference, or the config is refused. Unset variables are refused in sections that are in use; one that only an unused section references (for example `code_host` while `fix` is not set, or a sink that is not selected) is a warning.
 - **Production guard.** If `target.base_url` matches an entry in `production_hosts`, `init`, `tick` and `daemon` refuse to start unless `allow_production: true` is set.
 - Relative paths (such as `db`) resolve against the config file's directory.
+- **Runner.** `sandbox.runner: docker` (default) runs each agent role in its own sandbox; build the images with `basset sandbox build`. `local` runs them unsandboxed on this machine, for trying Basset on the demo app only. The global `--runner docker|local` flag overrides it for one command.
 
 Required: `version: 1`, `name`, and `target` (`base_url`, `allowed_hosts`, `accounts`). Everything else has defaults. Every key, type and default is listed in [config-reference.md](config-reference.md), which is generated from the schema.
 

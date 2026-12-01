@@ -58,6 +58,21 @@ describe('config', () => {
     expect(() => parseConfig(minimalRaw(), {})).toThrow(/T_PASS[\s\S]*|T_USER/);
   });
 
+  it('only refuses unset variables in sections that are in use; others become warnings', () => {
+    const codeHost = { plugin: 'codehost-github', options: { repo: 'o/r', app: { app_id: '${GH_APP_ID}', private_key: '${GH_KEY}', installation_id: '1' } } };
+    const off = parseConfig({ ...minimalRaw(), code_host: codeHost }, testEnv);
+    expect(off.warnings).toEqual([
+      '${GH_APP_ID} is unset; it is used only by code_host (fix is not configured), which is off. Set it before turning that on.',
+      '${GH_KEY} is unset; it is used only by code_host (fix is not configured), which is off. Set it before turning that on.',
+    ]);
+    const sinks = parseConfig({ ...minimalRaw(), notifications: { enabled: false, sink_options: { 'sink-x': { token: '${SINK_TOKEN}' } } } }, testEnv);
+    expect(sinks.warnings.join('\n')).toMatch(/SINK_TOKEN.*notifications \(notifications.enabled is false\)/);
+    // A variable used both by an unused section and by one in use is still refused.
+    const raw = minimalRaw() as Record<string, any>;
+    raw.target.accounts[0].password = '${GH_KEY}';
+    expect(() => parseConfig({ ...raw, code_host: codeHost }, testEnv)).toThrow(/GH_KEY \(target.accounts.0.password, code_host.options.app.private_key\)/);
+  });
+
   it('loads YAML from disk and resolves db relative to the config file', () => {
     const { dir, cleanup } = tmpDir(); cleanups.push(cleanup);
     const path = join(dir, 'basset.yaml');
@@ -81,16 +96,19 @@ describe('config', () => {
     expect(() => assertSafeTarget(testConfig())).not.toThrow();
   });
 
-  it('examples/basset.yaml is valid with the fixture env (and the GitHub App placeholders)', () => {
+  it('examples/basset.yaml is valid with only examples/.env.example: no fixer secrets, one harness CLI', () => {
     const { readFileSync } = require('node:fs') as typeof import('node:fs');
     const { parse } = require('yaml') as typeof import('yaml');
     const root = join(import.meta.dirname, '..', '..', '..');
-    const env: Record<string, string> = { GITHUB_APP_ID: '1', GITHUB_APP_PRIVATE_KEY: 'k', GITHUB_APP_INSTALLATION_ID: '2' };
+    const env: Record<string, string> = {};
     for (const line of readFileSync(join(root, 'examples', '.env.example'), 'utf8').split('\n')) {
       const m = /^([A-Z_]+)=(.*)$/.exec(line); if (m) env[m[1]!] = m[2]!;
     }
     const c = parseConfig(parse(readFileSync(join(root, 'examples', 'basset.yaml'), 'utf8')), env).config;
     expect(c.scout).toMatchObject({ enabled: true, notes_token_cap: 1500, notify_probe: { member: 'welcome' } });
     expect(c.notifications.flows.some((f) => f.id === 'welcome')).toBe(true);
+    expect(c.fix).toBeNull();
+    expect(c.code_host).toBeNull();
+    expect(new Set([c.harness.default, ...Object.values(c.harness.roles).map((r) => r?.harness)])).toEqual(new Set(['claude-code']));
   });
 });

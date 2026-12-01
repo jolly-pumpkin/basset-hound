@@ -15,7 +15,7 @@ Every role runs headless through one interface, `HarnessAdapter` (`@basset/plugi
 Where each run happens:
 
 - **`DockerSandbox`** (`sandbox.ts`) runs real jobs in per-role containers. It is the default.
-- **`LocalRunner`** runs the CLI on the host. It is only for stub-CLI unit tests and `basset harness test --runner local`.
+- **`LocalRunner`** runs the CLI on the host, unsandboxed: no per-role network, no egress allowlist, and the agent sees this machine's files and logins. It is supported for trying Basset on the demo app or a throwaway target (`--runner local` on any command, or `sandbox.runner: local`; every command then prints `runner: local (agents run unsandboxed on this machine)`), and for stub-CLI unit tests. Do not point it at a real target: use the Docker runner, after `basset sandbox build`.
 
 ## Tool names
 
@@ -123,7 +123,7 @@ Sandbox egress allows each CLI's API host plus the hosts its login uses: `consol
 
 ```
 basset harness test claude-code --report            # per-role Docker sandboxes (default)
-basset harness test codex --runner local --cases H1,H3
+basset --runner local harness test codex --cases H1,H3
 ```
 
 Cases H6, H7 and H11 (M3) run the real `crawl.ui` job against `fixtures/demo-app` (`--demo-url`, default `http://localhost:3100`). If the demo app is not reachable, they are reported as blocked.

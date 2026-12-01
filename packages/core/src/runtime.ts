@@ -40,10 +40,11 @@ function bind(sql: string, params: SqlParams | undefined): Record<string, SqlVal
   return out;
 }
 
-export function openSqlite(path: string): SqlDatabase {
+/** Opens (and by default creates) a SQLite file; `readonly` neither creates nor writes it. */
+export function openSqlite(path: string, opts: { readonly?: boolean } = {}): SqlDatabase {
   if (isBun) {
     const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
-    const db = new Database(path, { create: true, strict: true });
+    const db = opts.readonly ? new Database(path, { readonly: true, strict: true }) : new Database(path, { create: true, strict: true });
     return {
       path,
       exec: (sql) => { db.exec(sql); },
@@ -60,7 +61,7 @@ export function openSqlite(path: string): SqlDatabase {
   }
   // node:sqlite (Node 22.13+). Loaded lazily so Bun never resolves it.
   const { DatabaseSync } = require('node:sqlite') as {
-    DatabaseSync: new (p: string) => {
+    DatabaseSync: new (p: string, o?: { readOnly?: boolean }) => {
       exec(sql: string): void;
       prepare(sql: string): {
         run(p: Record<string, SqlValue>): { changes: number | bigint };
@@ -70,7 +71,7 @@ export function openSqlite(path: string): SqlDatabase {
       close(): void;
     };
   };
-  const db = new DatabaseSync(path);
+  const db = opts.readonly ? new DatabaseSync(path, { readOnly: true }) : new DatabaseSync(path);
   return {
     path,
     exec: (sql) => db.exec(sql),

@@ -15,9 +15,10 @@ const ENV = { T_USER: 'member', T_PASS: 'demo-pass', BASSET_LOG_LEVEL: 'silent' 
 let dir: string;
 let cfg: string;
 
+// These tests run no real agent: the local runner keeps them independent of a Docker daemon.
 function rawConfig(extra: Record<string, unknown> = {}) {
   return {
-    version: 1, name: 'cli-test', db: './basset.db',
+    version: 1, name: 'cli-test', db: './basset.db', sandbox: { runner: 'local' },
     target: {
       base_url: 'http://localhost:3100', allowed_hosts: ['localhost:3100'],
       auth: { plugin: 'auth-form-login', options: {} },
@@ -322,7 +323,7 @@ describe('basset CLI: a failing capability probe', () => {
   beforeAll(() => {
     pdir = mkdtempSync(join(tmpdir(), 'basset-cli-probe-'));
     pcfg = join(pdir, 'basset.yaml');
-    writeFileSync(pcfg, stringify(rawConfig({ harness: { default: 'fake' } })));
+    writeFileSync(pcfg, stringify(rawConfig({ harness: { default: 'fake' }, sandbox: { runner: 'docker' } })));   // the probe's sandbox checks (faked)
   });
   afterAll(() => rmSync(pdir, { recursive: true, force: true }));
 

@@ -1,11 +1,12 @@
 // Runs the target repo's own commands (setup, tests) for fix, revise and verify. Real jobs run them
 // in sandboxes: the setup phase in the role's image on the registry-only network (design addendum
 // 28), the verify checks in the verify image with no egress. LocalCommandRunner runs them on this
-// machine; it exists for tests and `--runner local` development only.
+// machine; it serves tests and `--runner local` (trying Basset on the demo app; unsandboxed).
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { DockerSandbox, egressFor } from '@basset/harness';
+import { DockerSandbox, dockerUnavailableMessage, egressFor } from '@basset/harness';
 import type { BassetConfig } from './config/schema.ts';
+import { UserError } from './errors.ts';
 
 export interface CommandResult { exit: number; output: string; timedOut: boolean }
 
@@ -58,6 +59,7 @@ export class SandboxCommandRunner implements CommandRunner {
   constructor(config: BassetConfig) {
     this.#sandbox = new DockerSandbox({
       imagePrefix: config.sandbox.image_prefix, cpus: config.sandbox.cpus, memoryMb: config.sandbox.memory_mb,
+      unavailable: (d) => new UserError(dockerUnavailableMessage(d)),
       egress: (role) => egressFor(role as 'setup' | 'verify', { harness: '', mcpHost: null, registryHosts: config.sandbox.registry_hosts }),
     });
   }
