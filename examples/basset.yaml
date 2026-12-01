@@ -43,6 +43,14 @@ harnesses:
   opencode: OPENCODE_CONFIG={opencode_config} opencode run -m {model} --format json {args} < {prompt_file}
   gemini: GEMINI_CLI_SYSTEM_SETTINGS_PATH={mcp_config} gemini -m {model} --output-format json {args}
 
+# Each role's args carry that harness's own permission and sandbox flags. Claude Code is shown below.
+# For the others (check `<cli> --help` for your version):
+#   codex:    the agent CLI writes basset.db, so the read-only default sandbox is not enough:
+#             --sandbox workspace-write --add-dir <state_dir> (fixer: --full-auto)
+#   gemini:   non-interactive runs allow only read-only tools unless approved: --approval-mode yolo
+#             (add --sandbox to run tools in its container)
+#   opencode: tool permissions come from opencode.json ("permission"); the runner writes only the MCP part
+# Try any harness with: basset smoke <harness> --model <model>
 roles:
   hunter:
     harness: claude

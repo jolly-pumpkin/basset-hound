@@ -6,7 +6,7 @@ import { loop } from './loop.ts';
 import { formatStats, review, stats } from './review.ts';
 import { dbPath, loadConfig, ROLES, type Role } from './config.ts';
 import { STATUSES, Store, type Finding, type Status } from './db.ts';
-import { HUNTER_MODES, runRole } from './runner.ts';
+import { HUNTER_MODES, runRole, smoke } from './runner.ts';
 
 const out = (s: string): void => { process.stdout.write(s + '\n'); };
 const actor = () => process.env.BASSET_ROLE || 'human';
@@ -82,6 +82,18 @@ export function program(): Command {
       const r = await runRole(loadConfig(cfg()), role, o);
       out(JSON.stringify(r));
       if (r.status === 'error') process.exitCode = 1;
+    });
+  p.command('smoke <harness>').description('One short run checking a harness: shell, agent CLI, browser MCP, summary line')
+    .option('-m, --model <model>', 'model (default: the model of the first role using this harness)')
+    .option('--args <args>', 'extra harness args (default: that role\'s args)')
+    .action(async (harness: string, o: { model?: string; args?: string }) => {
+      const c = loadConfig(cfg());
+      const role = ROLES.find((r) => c.roles[r].harness === harness);
+      const model = o.model ?? (role ? c.roles[role].model : undefined);
+      if (!model) throw new Error(`no role uses harness "${harness}"; pass --model`);
+      const r = await smoke(c, harness, model, o.args ?? (role ? c.roles[role].args : ''));
+      out(JSON.stringify(r));
+      if (r.status !== 'ok') process.exitCode = 1;
     });
   p.command('loop [roles...]').description('Run the roles on their schedules until stopped (instead of cron)')
     .action((roles: Role[]) => {
