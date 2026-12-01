@@ -28,6 +28,7 @@ repo:
   base: main
   remote: origin
   test_command: bun test
+  setup_command: ln -s "$(git rev-parse --git-common-dir)/../node_modules" node_modules   # runs in each fresh worktree, e.g. bun install
   # pr_command: gh pr create --draft --base {base} --head {branch} --title {title} --body-file {body_file}
 
 # webhook: https://hooks.slack.com/services/...   # one line per run, as {"text": "..."}

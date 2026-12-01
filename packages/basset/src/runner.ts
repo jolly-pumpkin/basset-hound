@@ -122,14 +122,14 @@ export async function runRole(cfg: Config, role: Role, opts: RunOptions = {}): P
   const log = opts.log ?? ((s: string) => process.stderr.write(`basset ${role}: ${s}\n`));
   const rand = opts.random ?? Math.random;
   const rc = cfg.roles[role];
-  const template = cfg.harnesses[rc.harness];
-  if (!template) throw new Error(`roles.${role}.harness "${rc.harness}" is not defined in harnesses`);
+  if (!cfg.harnesses[rc.harness]) throw new Error(`roles.${role}.harness "${rc.harness}" is not defined in harnesses`);
   for (const d of ['locks', 'runs', 'bin']) mkdirSync(join(cfg.state_dir, d), { recursive: true });
 
   const release = acquireLock(join(cfg.state_dir, 'locks', `${role}.lock`));
   if (!release) { log('another run holds the lock; skipping'); return { runId: null, status: 'skipped', summary: 'locked', findingIds: [] }; }
   const store = new Store(cfg.db);
   let job: FixerJob | null = null;
+  let started: string | null = null;
   try {
     if (store.runsToday(role) >= rc.daily_cap) {
       log(`daily cap of ${rc.daily_cap} runs reached; skipping`);
@@ -164,36 +164,78 @@ export async function runRole(cfg: Config, role: Role, opts: RunOptions = {}): P
     }
 
     store.startRun({ id: runId, role, harness: rc.harness, model: rc.model });
-    const profile = join(runDir, 'profile');
-    copyProfile(cfg.browser.profile, profile);
+    started = runId;
+    log(`run ${runId} started${inputs.mode ? ` (${inputs.mode} from ${inputs.start_url})` : ''}; log ${join(runDir, 'output.log')}`);
     const prompt = fillPrompt(readFileSync(join(PROMPTS_DIR, `${role}.md`), 'utf8'), inputs);
-    const promptFile = join(runDir, 'prompt.md');
-    writeFileSync(promptFile, prompt);
-    const shim = join(cfg.state_dir, 'bin', 'basset');
-    writeFileSync(shim, `#!/bin/sh\nexec ${shq(process.execPath)} ${shq(BIN)} "$@"\n`); chmodSync(shim, 0o755);
-    const cmd = renderCommand(template, {
-      model: rc.model, args: rc.args, role, run_id: runId, cwd, prompt_file: promptFile, evidence_dir: evidence,
-      ...writeMcp(cfg, runDir, profile, evidence),
-    });
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !SECRET_ENV.test(k))) as Record<string, string>;
-    Object.assign(env, { BASSET_CONFIG: cfg.path ?? '', BASSET_DB: cfg.db, BASSET_ROLE: role, BASSET_RUN_ID: runId, PATH: `${join(cfg.state_dir, 'bin')}:${env.PATH ?? ''}` });
-
-    const logPath = join(runDir, 'output.log');
-    log(`run ${runId} started${inputs.mode ? ` (${inputs.mode} from ${inputs.start_url})` : ''}; log ${logPath}`);
-    const { code, stdout } = await runHarness(cmd, prompt, cwd, env, logPath, rc.timeout_minutes * 60_000);
-    const s = extractSummary(stdout);
+    const { code, summary: s, logPath } = await invoke(cfg, { role, harness: rc.harness, model: rc.model, args: rc.args,
+      timeoutMinutes: rc.timeout_minutes, runId, prompt, cwd });
     let status: string = s?.status ?? 'error';
     let summary = s?.summary ?? `no final JSON line (exit ${code}); see ${logPath}`;
     const findingIds = s?.finding_ids ?? [];
     if (job) ({ status, summary } = await finishFixer(cfg, store, job, { status, summary }, log));
     store.finishRun(runId, { status, summary, findingIds, exitCode: code, logPath });
-    rmSync(profile, { recursive: true, force: true });
     const line = `basset ${role} ${status}: ${summary}${findingIds.length ? ` [${findingIds.map((i) => `#${i}`).join(' ')}]` : ''}`;
     log(line);
     if (cfg.webhook) await postWebhook(cfg.webhook, line, log);
     return { runId, status, summary, findingIds };
+  } catch (e) {
+    if (started) store.finishRun(started, { status: 'error', summary: (e as Error).message });
+    if (job && store.get(job.findingId)?.status === 'fixing') store.setStatus(job.findingId, 'approved', { actor: 'runner', reason: `run failed: ${(e as Error).message}` });
+    throw e;
   } finally {
     store.close();
     release();
   }
+}
+
+export interface Invocation { role: string; harness: string; model: string; args: string; timeoutMinutes: number; runId: string; prompt: string; cwd?: string }
+
+/** One harness run: a fresh profile copy, the MCP config, the basset shim on PATH, the prompt on stdin. */
+export async function invoke(cfg: Config, inv: Invocation): Promise<{ code: number | null; summary: Summary | null; logPath: string }> {
+  const template = cfg.harnesses[inv.harness];
+  if (!template) throw new Error(`harness "${inv.harness}" is not defined in harnesses`);
+  const runDir = join(cfg.state_dir, 'runs', inv.runId);
+  const evidence = join(cfg.evidence_dir, inv.runId);
+  for (const d of [runDir, evidence, join(cfg.state_dir, 'bin')]) mkdirSync(d, { recursive: true });
+  const profile = join(runDir, 'profile');
+  copyProfile(cfg.browser.profile, profile);
+  const promptFile = join(runDir, 'prompt.md');
+  writeFileSync(promptFile, inv.prompt);
+  const shim = join(cfg.state_dir, 'bin', 'basset');
+  writeFileSync(shim, `#!/bin/sh\nexec ${shq(process.execPath)} ${shq(BIN)} "$@"\n`); chmodSync(shim, 0o755);
+  const cwd = inv.cwd ?? runDir;
+  const cmd = renderCommand(template, {
+    model: inv.model, args: inv.args, role: inv.role, run_id: inv.runId, cwd, prompt_file: promptFile, evidence_dir: evidence,
+    ...writeMcp(cfg, runDir, profile, evidence),
+  });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !SECRET_ENV.test(k))) as Record<string, string>;
+  Object.assign(env, { BASSET_CONFIG: cfg.path ?? '', BASSET_DB: cfg.db, BASSET_ROLE: inv.role, BASSET_RUN_ID: inv.runId, PATH: `${join(cfg.state_dir, 'bin')}:${env.PATH ?? ''}` });
+  const logPath = join(runDir, 'output.log');
+  try {
+    const { code, stdout } = await runHarness(cmd, inv.prompt, cwd, env, logPath, inv.timeoutMinutes * 60_000);
+    return { code, summary: extractSummary(stdout), logPath };
+  } finally {
+  }
+}
+
+const SMOKE = `This is a smoke test of your tools. Do these three things, then stop:
+1. Run \`basset finding list -n 1\` in your shell.
+2. Open {{base_url}} with the browser tool and read the page title.
+3. End your reply with exactly one line of JSON and nothing after it:
+{"role":"smoke","status":"ok","summary":"title: <the page title>; basset: <worked or the error>","finding_ids":[]}
+If a tool is missing or fails, use "status":"blocked" and say which in the summary.`;
+
+/** `basset smoke <harness>`: one short run checking the shell, the agent CLI, the browser MCP and the summary line. */
+export async function smoke(cfg: Config, harness: string, model: string, args = ''): Promise<RunResult> {
+  const runId = runIdFor('smoke');
+  const store = new Store(cfg.db);
+  try {
+    store.startRun({ id: runId, role: 'smoke', harness, model });
+    const { code, summary, logPath } = await invoke(cfg, { role: 'smoke', harness, model, args, timeoutMinutes: 10, runId,
+      prompt: fillPrompt(SMOKE, { base_url: cfg.target.base_url }) });
+    const status = summary?.status ?? 'error';
+    const text = summary?.summary ?? `no final JSON line (exit ${code}); see ${logPath}`;
+    store.finishRun(runId, { status, summary: text, exitCode: code, logPath });
+    return { runId, status, summary: text, findingIds: [] };
+  } finally { store.close(); }
 }

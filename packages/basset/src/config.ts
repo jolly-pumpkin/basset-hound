@@ -19,7 +19,7 @@ export interface Config {
   path: string | null;
   db: string; evidence_dir: string; state_dir: string;
   target: { base_url: string; start_urls: string[]; allowed_origins: string[]; inbox_url: string | null };
-  repo: { path: string; base: string; remote: string; test_command: string; pr_command: string } | null;
+  repo: { path: string; base: string; remote: string; test_command: string; setup_command: string | null; pr_command: string } | null;
   browser: { profile: string; headless: boolean; mcp_command: string; executable_path: string | null };
   webhook: string | null;
   harnesses: Record<string, string>;
@@ -85,6 +85,7 @@ export function parseConfig(text: string, path: string | null): Config {
     repo: r ? {
       path: at(str(r.path, 'repo.path')), base: typeof r.base === 'string' ? r.base : 'main',
       remote: typeof r.remote === 'string' ? r.remote : 'origin', test_command: str(r.test_command, 'repo.test_command'),
+      setup_command: typeof r.setup_command === 'string' ? r.setup_command : null,
       pr_command: typeof r.pr_command === 'string' ? r.pr_command : DEFAULT_PR,
     } : null,
     browser: {
