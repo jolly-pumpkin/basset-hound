@@ -143,6 +143,7 @@ export async function runRole(cfg: Config, role: Role, opts: RunOptions = {}): P
     const inputs: Record<string, string> = {
       run_id: runId, base_url: cfg.target.base_url, allowed_origins: cfg.target.allowed_origins.join(', '),
       inbox_url: cfg.target.inbox_url ?? 'none (skip notification checks)', evidence_dir: evidence,
+      test_recipients: cfg.target.test_recipients.join(', ') || 'none listed: send nothing to any address',
     };
     let cwd = runDir;
     if (role === 'hunter') {

@@ -18,7 +18,7 @@ export interface Config {
   dir: string;
   path: string | null;
   db: string; evidence_dir: string; state_dir: string;
-  target: { base_url: string; start_urls: string[]; allowed_origins: string[]; inbox_url: string | null };
+  target: { base_url: string; start_urls: string[]; allowed_origins: string[]; inbox_url: string | null; test_recipients: string[] };
   repo: { path: string; base: string; remote: string; test_command: string; setup_command: string | null; pr_command: string } | null;
   browser: { profile: string; headless: boolean; mcp_command: string; executable_path: string | null };
   webhook: string | null;
@@ -81,6 +81,7 @@ export function parseConfig(text: string, path: string | null): Config {
       start_urls: strs(t.start_urls).length ? strs(t.start_urls).map((u) => new URL(u, base + '/').toString()) : [base + '/'],
       allowed_origins: strs(t.allowed_origins).length ? strs(t.allowed_origins) : [new URL(base).origin],
       inbox_url: typeof t.inbox_url === 'string' ? t.inbox_url.replace(/\/$/, '') : null,
+      test_recipients: strs(t.test_recipients),
     },
     repo: r ? {
       path: at(str(r.path, 'repo.path')), base: typeof r.base === 'string' ? r.base : 'main',
