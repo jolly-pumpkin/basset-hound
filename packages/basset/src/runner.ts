@@ -86,7 +86,7 @@ function copyProfile(from: string, to: string): void {
 function writeMcp(cfg: Config, dir: string, profile: string, evidence: string): Record<string, string> {
   const b = cfg.browser;
   const cmd = [b.mcp_command, '--user-data-dir', shq(profile), '--allowed-origins', shq(cfg.target.allowed_origins.join(';')),
-    '--output-dir', shq(evidence), ...(b.headless ? ['--headless'] : []), ...(b.executable_path ? ['--executable-path', shq(b.executable_path)] : [])].join(' ');
+    '--output-dir', shq(evidence), ...(b.headless ? ['--headless'] : []), ...(b.executable_path ? ['--executable-path', shq(b.executable_path)] : ['--browser', shq(b.channel)])].join(' ');
   const script = join(dir, 'browser-mcp.sh');
   writeFileSync(script, `#!/bin/sh\nexec ${cmd}\n`); chmodSync(script, 0o755);
   const config = join(dir, 'mcp.json');

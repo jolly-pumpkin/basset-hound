@@ -20,7 +20,8 @@ browser:
   headless: true
   # profile: ../.basset/profile               # default: <state_dir>/profile; `basset login` signs it in
   # mcp_command: npx -y @playwright/mcp@0.0.86  # any browser MCP that takes Playwright MCP's flags
-  # executable_path: /path/to/chrome
+  # channel: chrome                            # chrome (default; needs Google Chrome), msedge, or chromium
+  # executable_path: /path/to/chrome            # overrides channel
 
 # The fixer's repository. For the demo, `bun fixtures/fixer-repo/build.ts .basset/fixer-repo` makes a
 # throwaway copy of the demo app with a bare origin.
