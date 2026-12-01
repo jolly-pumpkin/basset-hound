@@ -12,6 +12,6 @@ export async function POST(req: Request) {
     return res;
   }
   const res = new Response(null, { status: 303, headers: { Location: '/' } });
-  res.headers.append('Set-Cookie', `${SESSION_COOKIE}=${user.id}; Path=/; HttpOnly; SameSite=Lax`);
+  res.headers.append('Set-Cookie', `${SESSION_COOKIE}=${user.id}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax`);
   return res;
 }

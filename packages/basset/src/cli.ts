@@ -1,8 +1,11 @@
 // The basset CLI. `finding ...` is the only API the agents see; the rest is for humans and the scheduler.
 import { Command } from 'commander';
 import { readFileSync } from 'node:fs';
-import { dbPath } from './config.ts';
+import { createInterface } from 'node:readline/promises';
+import { formatStats, review, stats } from './review.ts';
+import { dbPath, loadConfig, ROLES, type Role } from './config.ts';
 import { STATUSES, Store, type Finding, type Status } from './db.ts';
+import { HUNTER_MODES, runRole } from './runner.ts';
 
 const out = (s: string): void => { process.stdout.write(s + '\n'); };
 const actor = () => process.env.BASSET_ROLE || 'human';
@@ -32,9 +35,10 @@ export function program(): Command {
   const cfg = () => p.opts<{ config?: string }>().config;
 
   const finding = p.command('finding').description('Add, list, show and change findings (the agents\' API)');
-  finding.command('add [json]').description('Add a finding from JSON (argument or stdin); prints {"id":N,"duplicate":bool}')
-    .action((json?: string) => {
-      const input = JSON.parse(json && json !== '-' ? json : readFileSync(0, 'utf8'));
+  finding.command('add [json]').description('Add a finding from JSON (argument, --file or stdin); prints {"id":N,"duplicate":bool}')
+    .option('-f, --file <path>', 'read the JSON from a file')
+    .action((json: string | undefined, o: { file?: string }) => {
+      const input = JSON.parse(o.file ? readFileSync(o.file, 'utf8') : json && json !== '-' ? json : readFileSync(0, 'utf8'));
       const store = openStore(cfg());
       try { out(JSON.stringify(store.add(input, process.env.BASSET_RUN_ID ?? null))); } finally { store.close(); }
     });
@@ -69,6 +73,32 @@ export function program(): Command {
         out(JSON.stringify({ id: f.id, status: f.status }));
       } finally { store.close(); }
     });
+  p.command('run <role>').description('Run one agent loop once: hunter, verifier or fixer')
+    .option('--mode <mode>', `hunter only: ${HUNTER_MODES.join(', ')} (default: random)`)
+    .option('--start-url <url>', 'hunter only: where to start (default: random from target.start_urls)')
+    .action(async (role: Role, o: { mode?: string; startUrl?: string }) => {
+      if (!ROLES.includes(role)) throw new Error(`role must be one of ${ROLES.join(', ')}`);
+      const r = await runRole(loadConfig(cfg()), role, o);
+      out(JSON.stringify(r));
+      if (r.status === 'error') process.exitCode = 1;
+    });
+  p.command('review').description('Approve or reject confirmed findings, one at a time')
+    .action(async () => {
+      const store = openStore(cfg());
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        const s = await review(store, { out, ask: (q) => rl.question(q).catch(() => 'q') }, (id) => describe(store.get(id)!, store));
+        out(`\napproved ${s.approved}, rejected ${s.rejected}, skipped ${s.skipped}`);
+      } finally { rl.close(); store.close(); }
+    });
+  p.command('stats').description('Precision, duplicate rate, and counts by status').option('--json', 'JSON output')
+    .action((o: { json?: boolean }) => {
+      const store = openStore(cfg());
+      try { const s = stats(store); out(o.json ? JSON.stringify(s) : formatStats(s)); } finally { store.close(); }
+    });
+  p.command('login').description('Open the browser profile visibly so you can sign in once')
+    .option('--url <url>', 'page to open (default: target.base_url)')
+    .action(async (o: { url?: string }) => { await (await import('./login.ts')).login(loadConfig(cfg()), o); });
   return p;
 }
 
