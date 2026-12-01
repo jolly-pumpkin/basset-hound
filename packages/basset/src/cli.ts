@@ -2,6 +2,7 @@
 import { Command } from 'commander';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
+import { loop } from './loop.ts';
 import { formatStats, review, stats } from './review.ts';
 import { dbPath, loadConfig, ROLES, type Role } from './config.ts';
 import { STATUSES, Store, type Finding, type Status } from './db.ts';
@@ -81,6 +82,11 @@ export function program(): Command {
       const r = await runRole(loadConfig(cfg()), role, o);
       out(JSON.stringify(r));
       if (r.status === 'error') process.exitCode = 1;
+    });
+  p.command('loop [roles...]').description('Run the roles on their schedules until stopped (instead of cron)')
+    .action((roles: Role[]) => {
+      for (const r of roles) if (!ROLES.includes(r)) throw new Error(`role must be one of ${ROLES.join(', ')}`);
+      loop(loadConfig(cfg()), roles.length ? roles : undefined);
     });
   p.command('review').description('Approve or reject confirmed findings, one at a time')
     .action(async () => {
