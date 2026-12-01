@@ -1,5 +1,5 @@
 import { LocalCommandRunner, SandboxCommandRunner } from './commands.ts';
-import { DockerSandbox, defaultHarnesses, InteractiveAdapter, egressFor, LocalRunner, type HarnessRegistry, type ProcessRunner } from '@basset/harness';
+import { DockerSandbox, dockerUnavailableMessage, defaultHarnesses, InteractiveAdapter, egressFor, LocalRunner, type HarnessRegistry, type ProcessRunner } from '@basset/harness';
 import type { Role } from '@basset/plugin-api';
 import { join } from 'node:path';
 import { dataDir } from './agent.ts';
@@ -8,6 +8,7 @@ import { Board } from './board.ts';
 import { systemClock, type Clock } from './clock.ts';
 import type { BassetConfig } from './config/schema.ts';
 import { Controls } from './control.ts';
+import { UserError } from './errors.ts';
 import { openDb, type Db } from './db/index.ts';
 import type { CoreContext } from './jobs/types.ts';
 import { createLogger, type Logger } from './log.ts';
@@ -103,6 +104,21 @@ export interface ContextOptions {
   baseDir?: string;
 }
 
+/** Job kinds that run an agent or sandboxed commands, so need Docker under the docker runner. */
+export const SANDBOXED_KINDS: readonly string[] = ['map.explore', 'crawl.ui', 'crawl.notify', 'classify', 'fix', 'revise', 'verify', 'scout.refresh'];
+
+/** The user-facing error for a Docker daemon that does not answer (no stack trace, exit 1). */
+export const dockerUnavailable = (detail: string): UserError => new UserError(dockerUnavailableMessage(detail));
+
+/**
+ * Fails fast, with a one-line user error, when the context runs agents in Docker and the daemon
+ * does not answer. A no-op for the local runner.
+ */
+export async function assertDockerReachable(ctx: Pick<CoreContext, 'commands'>, docker?: string): Promise<void> {
+  if (ctx.commands?.kind !== 'docker') return;
+  await new DockerSandbox({ unavailable: dockerUnavailable, ...(docker ? { docker } : {}) }).ping();
+}
+
 /** Harness registry whose adapters run in per-role Docker sandboxes (or locally). */
 export function harnessesFor(config: BassetConfig, mcp: McpHub, runner: 'docker' | 'local' = 'docker'): HarnessRegistry {
   const transcriptDir = join(dataDir(config), 'transcripts');
@@ -114,6 +130,7 @@ export function harnessesFor(config: BassetConfig, mcp: McpHub, runner: 'docker'
     if (!r) {
       r = new DockerSandbox({
         imagePrefix: config.sandbox.image_prefix, cpus: config.sandbox.cpus, memoryMb: config.sandbox.memory_mb,
+        unavailable: dockerUnavailable,
         egress: async (role) => egressFor(role as Role, { harness, mcpHost: await mcp.publicHostPort() }),
       });
       byHarness.set(harness, r);
@@ -136,7 +153,7 @@ export function createContext(config: BassetConfig, opts: ContextOptions = {}): 
   const db = opts.db ?? openDb(config.db);
   const runner = opts.runner ?? 'docker';
   const mcp = opts.mcp ?? new McpHub(db, runner === 'docker'
-    ? { resolveHost: () => new DockerSandbox().hostGateway(), publicHost: 'host.docker.internal' }
+    ? { resolveHost: () => new DockerSandbox({ unavailable: dockerUnavailable }).hostGateway(), publicHost: 'host.docker.internal' }
     : { host: '127.0.0.1' });
   return {
     mcp,

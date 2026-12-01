@@ -26,7 +26,10 @@ bun install
 bun run demo                                  # demo app with planted bugs on http://localhost:3100
 
 cp examples/.env.example .env                 # fixture credentials only
-bun run basset --config examples/basset.yaml doctor              # config, plugins, harness CLIs, Docker
+# No Docker? Add --runner local after --config on every line: agents then run unsandboxed on this
+# machine (fine for the demo app, never for a real target). With Docker, build the sandboxes once:
+bun run basset --config examples/basset.yaml sandbox build       # the five per-role images (docker/*.Dockerfile)
+bun run basset --config examples/basset.yaml doctor              # runner, config, plugins, harness CLIs, Docker; each problem has a fix: line
 bun run basset --config examples/basset.yaml init                # capability probe, scout per account role, then routes
 bun run basset --config examples/basset.yaml map review          # confirm routes, tasks and denylist proposals
 bun run basset --config examples/basset.yaml run probe.timing --wait   # timing probes on pinned flows (no model)
@@ -39,7 +42,7 @@ bun run basset --config examples/basset.yaml metrics             # precision, du
 bun run basset --config examples/basset.yaml daemon              # scheduler and workers; Ctrl-C drains
 ```
 
-Common commands: `basset map list`, `basset prompts render <role>`, `basset harness test <name> [--report]`, `basset jobs`, `basset inspect job <id>`, `basset tickets`, `basset triage`, `basset ticket <id> approve|reject|wontfix|dup <other>|reopen`, `basset ui`, `basset metrics [--since 14d]`, `basset pause [kind|mode]`, `basset resume`, `basset kill`, `basset config schema`. Exit codes: 0 success, 1 user error, 2 config invalid, 3 paused or killed, 4 job failed.
+Common commands: `basset map list`, `basset prompts render <role>`, `basset harness test <name> [--report]`, `basset jobs [retry|cancel <id>]`, `basset inspect job <id>`, `basset sandbox build`, `basset tickets`, `basset triage`, `basset ticket <id> approve|reject|wontfix|dup <other>|reopen`, `basset ui`, `basset metrics [--since 14d]`, `basset pause [kind|mode]`, `basset resume`, `basset kill`, `basset config schema`. The global `--runner docker|local` (default `sandbox.runner`) applies to every command. Exit codes: 0 success, 1 user error, 2 config invalid, 3 paused or killed, 4 job failed.
 
 ## Repository layout
 

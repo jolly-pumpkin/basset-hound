@@ -2,6 +2,7 @@
 // Lease and not_before comparisons use SQLite's clock so every process agrees on "now".
 import { iso, SQL_NOW } from './clock.ts';
 import type { Db, JobRow } from './db/index.ts';
+import { UserError } from './errors.ts';
 import { ulid } from './ids.ts';
 
 export const LEASE_SECONDS = 120;
@@ -59,9 +60,42 @@ export class Queue {
   readonly #db: Db;
   constructor(db: Db) { this.#db = db; }
 
+  /** The dedupe key enqueue uses: the given one, else kind:subject (or kind alone). */
+  dedupeKeyFor(o: Pick<EnqueueOpts, 'kind' | 'subject' | 'dedupeKey'>): string {
+    return o.dedupeKey ?? (o.subject ? `${o.kind}:${o.subject}` : o.kind);
+  }
+
+  /** The active (queued or running) job with this dedupe key, if any. */
+  active(dedupeKey: string): JobRow | null {
+    return this.#db.get<JobRow>("SELECT * FROM jobs WHERE dedupe_key = :k AND state IN ('queued','running')", { k: dedupeKey }) ?? null;
+  }
+
+  /** A queued job (typically one waiting out its retry backoff) becomes claimable now; its old error is cleared. */
+  retryNow(jobId: string): JobRow {
+    const job = this.#db.repos.jobs.get(jobId);
+    if (!job) throw new UserError(`no job ${jobId}`);
+    if (job.state !== 'queued') {
+      throw new UserError(`job ${jobId} is ${job.state}; only a queued job can be retried (enqueue a fresh one with basset run ${job.kind})`);
+    }
+    this.#db.run(`UPDATE jobs SET not_before = :now, error = NULL WHERE id = :id AND state = 'queued'`,
+      { id: jobId, now: iso(new Date(Date.now() - 1)) });
+    return this.#db.repos.jobs.get(jobId)!;
+  }
+
+  /** Cancels one queued job. A running job is stopped with the kill switch instead. */
+  cancel(jobId: string, reason: string): JobRow {
+    const job = this.#db.repos.jobs.get(jobId);
+    if (!job) throw new UserError(`no job ${jobId}`);
+    if (job.state === 'running') throw new UserError(`job ${jobId} is running; basset kill stops running jobs`);
+    if (job.state !== 'queued') throw new UserError(`job ${jobId} is already ${job.state}`);
+    this.#db.run(`UPDATE jobs SET state = 'cancelled', finished_at = :now, error = :reason WHERE id = :id AND state = 'queued'`,
+      { id: jobId, now: iso(), reason });
+    return this.#db.repos.jobs.get(jobId)!;
+  }
+
   /** Idempotent: an active (queued or running) job with the same dedupe key is returned instead. */
   enqueue(o: EnqueueOpts): EnqueueResult {
-    const dedupeKey = o.dedupeKey ?? (o.subject ? `${o.kind}:${o.subject}` : o.kind);
+    const dedupeKey = this.dedupeKeyFor(o);
     const id = ulid();
     const now = iso();
     const inserted = this.#db.run(`INSERT INTO jobs (id, kind, subject, dedupe_key, params, state, priority,

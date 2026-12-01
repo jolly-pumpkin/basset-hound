@@ -1,5 +1,5 @@
 // Opens basset.db, applies numbered migrations, and exposes typed repositories.
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { iso } from '../clock.ts';
 import { openSqlite, type SqlDatabase, type SqlParams } from '../runtime.ts';
@@ -20,10 +20,14 @@ export class Db {
   readonly sql: SqlDatabase;
   readonly repos: Repos;
 
-  constructor(path: string) {
-    this.sql = openSqlite(path);
+  readonly readonly: boolean;
+
+  constructor(path: string, opts: { readonly?: boolean } = {}) {
+    this.readonly = opts.readonly ?? false;
+    this.sql = openSqlite(path, { readonly: this.readonly });
     // busy_timeout first: switching journal_mode itself needs a lock other processes may hold.
     this.sql.exec('PRAGMA busy_timeout = 5000');
+    if (this.readonly) { this.repos = createRepos(this); return; }
     this.sql.exec('PRAGMA journal_mode = WAL');
     this.sql.exec('PRAGMA foreign_keys = ON');
     this.sql.exec('PRAGMA synchronous = NORMAL');   // safe with WAL; commits stay short under contention
@@ -85,6 +89,12 @@ export function openDb(path: string, opts: { migrate?: boolean } = {}): Db {
   const db = new Db(path);
   if (opts.migrate !== false) db.migrate();
   return db;
+}
+
+/** Opens an existing basset.db read-only (no file is created, nothing migrates); null when it does not exist. */
+export function openDbReadOnly(path: string): Db | null {
+  if (path !== ':memory:' && !existsSync(path)) return null;
+  return new Db(path, { readonly: true });
 }
 
 export type { Repos } from './repos.ts';

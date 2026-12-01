@@ -216,6 +216,11 @@ const productContext = obj({
 
 const sandbox = obj({
   runtime: z.literal('docker').default('docker'),
+  /**
+   * Where agent roles run: docker (per-role sandboxes) or local (directly on this machine, unsandboxed;
+   * for trying Basset on the demo app, never for real targets). The global --runner flag overrides it.
+   */
+  runner: z.enum(['docker', 'local']).default('docker'),
   image_prefix: z.string().default('basset'),
   network: z.literal('per-role').default('per-role'),
   cpus: z.number().positive().default(2),

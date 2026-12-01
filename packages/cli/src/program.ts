@@ -1,10 +1,14 @@
 // The `basset` command line. Exit codes: 0 success, 1 user error, 2 config invalid,
 // 3 paused or killed, 4 job failed.
 import { userInfo } from 'node:os';
-import { Command, CommanderError } from 'commander';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { Command, CommanderError, Option } from 'commander';
 import {
   assertSafeTarget, assertSessionDirSafe, authRef, clearSessions, loginAndSave, sessionStatus, BassetError, configJsonSchema, createContext, CRAWL_MODES, defaultRegistry, deploymentSlots, discover, doctor, formatMetrics,
   metrics, parseSince, pluginsFor, runProbe, runScout, runRepoScout, notesFor, importNotes, writeNotes, type ScoutSummary, type JobContext, type ProbeCheck, type ProbeOptions, type ProbeResult,
+  assertDockerReachable, dockerUnavailable, openDbReadOnly, openDb, SANDBOXED_KINDS, SANDBOX_IMAGES,
   JobFailedError, loadConfig, PausedError, renderPrompt, startDaemon, tick, UserError, WorkerPool,
   type CoreContext, type JobRow, type JobRegistry, type LoadedConfig,
   accountScoutLines, accountSecretPath, createAccount, creationPaused, markRetiredByHand, ProvisionedAccounts, resumeCreation, retireAccount,
@@ -25,7 +29,22 @@ export const processIo: Io = {
   err: (s) => process.stderr.write(s.endsWith('\n') ? s : s + '\n'),
 };
 
-interface GlobalOpts { config: string; json?: boolean; as?: string }
+interface GlobalOpts { config: string; json?: boolean; as?: string; runner?: string }
+
+type Runner = 'docker' | 'local';
+const RUNNERS: readonly Runner[] = ['docker', 'local'];
+
+function parseRunner(v: string | undefined, flag = '--runner'): Runner | undefined {
+  if (v === undefined) return undefined;
+  if (!(RUNNERS as readonly string[]).includes(v)) throw new UserError(`${flag} must be docker or local (got '${v}')`);
+  return v as Runner;
+}
+
+/** The docker/ directory with the sandbox Dockerfiles, next to the packages in this checkout. */
+const DOCKER_DIR = fileURLToPath(new URL('../../../docker/', import.meta.url));
+
+/** Local time as HH:MM, for retry times. */
+const hhmm = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 const TERMINAL = new Set(['done', 'failed', 'dead', 'cancelled']);
 
@@ -74,21 +93,42 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     .option('--config <path>', 'path to basset.yaml', './basset.yaml')
     .option('--json', 'machine-readable output')
     .option('--as <name>', 'record board changes as human:<name> instead of the OS user')
+    .option('--runner <r>', 'where agent roles run for every command: docker (per-role sandboxes) or local (unsandboxed, for trying Basset); default sandbox.runner')
     .exitOverride()
     .configureOutput({ writeOut: (s) => io.out(s), writeErr: (s) => io.err(s) })
     .showHelpAfterError();
 
   const g = (): GlobalOpts => program.opts<GlobalOpts>();
+  program.hook('preAction', () => { parseRunner(g().runner); });
   const human = () => `human:${g().as ?? osUser()}`;
+  /** `basset [--config <path>] [--runner local] ` for copyable next-step lines. */
+  const nextStepPrefix = (runner: Runner) =>
+    `basset ${g().config !== './basset.yaml' ? `--config ${g().config} ` : ''}${runner === 'local' ? '--runner local ' : ''}`;
   const emit = (data: unknown, text: () => string) => io.out(g().json ? JSON.stringify(data, null, 2) : text());
   const registry = deps.registry ?? defaultRegistry;
 
+  let localNoticeShown = false;
+  /** The runner: a per-command alias (hidden, one release), else --runner, else sandbox.runner, else docker. */
+  const resolveRunner = (alias?: string, config?: LoadedConfig['config']): Runner => {
+    const r = parseRunner(alias) ?? parseRunner(g().runner) ?? config?.sandbox.runner ?? 'docker';
+    if (r === 'local' && !localNoticeShown) {
+      localNoticeShown = true;
+      io.err('runner: local (agents run unsandboxed on this machine)');
+    }
+    return r;
+  };
+  /** A hidden `--runner` alias on commands that had their own before the global one. */
+  const runnerAlias = () => new Option('--runner <r>').hideHelp();
+  /** Under the docker runner, refuse to start work when the daemon does not answer (exit 1, one line). */
+  const needDocker = (ctx: CoreContext) => assertDockerReachable(ctx);
+
   const withContext = async <T>(fn: (ctx: CoreContext, loaded: LoadedConfig) => Promise<T> | T,
-    opts: { runner?: 'docker' | 'local' } = {}): Promise<T> => {
+    opts: { runner?: string } = {}): Promise<T> => {
     const loaded = loadConfig(g().config);
     for (const w of loaded.warnings ?? []) io.err(`warning: ${w}`);
+    const runner = resolveRunner(opts.runner, loaded.config);
     const ctx = deps.context ? deps.context(loaded)
-      : createContext(loaded.config, { secrets: loaded.secrets, baseDir: loaded.dir, runner: opts.runner });
+      : createContext(loaded.config, { secrets: loaded.secrets, baseDir: loaded.dir, runner });
     try {
       return await fn(ctx, loaded);
     } finally {
@@ -169,10 +209,11 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     .option('--no-explore', 'skip the breadth-first crawl and explore calls (seeds, sitemap and route sources only)')
     .option('--no-scout', 'skip the scout (only when target.auth is configured; no notes slot is filled)')
     .option('--no-review', 'do not open the combined review at the end')
-    .option('--runner <r>', 'where agent roles run: docker (default) or local', 'docker')
-    .action((opts: { explore: boolean; scout: boolean; review: boolean; runner: string }) => {
-      if (opts.runner !== 'docker' && opts.runner !== 'local') throw new UserError('--runner must be docker or local');
+    .addOption(runnerAlias())
+    .action((opts: { explore: boolean; scout: boolean; review: boolean; runner?: string }) => {
+      parseRunner(opts.runner);
       return withContext(async (ctx, loaded) => {
+        const runner = resolveRunner(opts.runner, ctx.config);
         assertSafeTarget(ctx.config);
         assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
         const versions = ctx.db.appliedVersions();
@@ -188,7 +229,8 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
         const scoutLines: string[] = [];
         if (opts.scout && ctx.config.scout.enabled) {
           const roles = [...new Set(ctx.config.target.accounts.map((a) => a.role))];
-          const s = await scoutAll(ctx, { roles, reason: 'init', repo: true, sandbox: opts.runner === 'docker' });
+          if (runner === 'docker') await needDocker(ctx);
+          const s = await scoutAll(ctx, { roles, reason: 'init', repo: true, sandbox: runner === 'docker' });
           scoutLines.push(...s.lines);
           const lost = s.summaries.filter((x) => !x.loginActive).map((x) => x.role);
           if (lost.length) {
@@ -213,6 +255,7 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
           throw e;
         }
         const routes = ctx.db.repos.routes.list();
+        const pre = nextStepPrefix(runner);
         emit({ config: loaded.path, db: ctx.db.path, migrations: versions, plugins: checks, scout: scoutLines, discovery: r, routes: routes.length }, () => [
           `config   ${loaded.path} (valid)`,
           `database ${ctx.db.path} (migrations ${versions.join(', ')})`,
@@ -223,9 +266,9 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
           `denylist ${r.proposedDenylist} proposed control(s) waiting for review`,
           '',
           'Next steps:',
-          '  basset map review          confirm routes, proposed denylist entries, candidate tasks and the scout\'s facts',
-          '  basset run crawl.ui --wait run one UI crawl',
-          '  basset daemon              run the scheduler and workers',
+          `  ${pre}map review          confirm routes, proposed denylist entries, candidate tasks and the scout's facts`,
+          `  ${pre}run crawl.ui --wait run one UI crawl`,
+          `  ${pre}daemon              run the scheduler and workers`,
         ].join('\n'));
         // basset init ends with one combined review (technical design, "Human review").
         if (opts.review && !g().json && (deps.prompt || process.stdin.isTTY)) {
@@ -242,8 +285,9 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     .option('--probe-only', 'only the capability probe')
     .option('--repo', 'also run the repo scout (needs scout.repo_scout and fix)')
     .option('--accounts', 'only the account creation pass (target.account_creation), for --role or every role in account_creation.roles')
-    .option('--runner <r>', 'where agent roles run: docker (default) or local', 'docker')
-    .action((opts: { role?: string; probeOnly?: boolean; repo?: boolean; accounts?: boolean; runner: string }) => withContext(async (ctx) => {
+    .addOption(runnerAlias())
+    .action((opts: { role?: string; probeOnly?: boolean; repo?: boolean; accounts?: boolean; runner?: string }) => withContext(async (ctx) => {
+      const runner = resolveRunner(opts.runner, ctx.config);
       assertSafeTarget(ctx.config);
       assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
       if (opts.accounts) {
@@ -256,9 +300,10 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
       }
       const all = [...new Set(ctx.config.target.accounts.map((a) => a.role))];
       if (opts.role && !all.includes(opts.role)) throw new UserError(`no test account has role ${opts.role} (roles: ${all.join(', ')})`);
-      const s = await scoutAll(ctx, { roles: opts.role ? [opts.role] : all, probeOnly: opts.probeOnly, repo: opts.repo, reason: 'manual', sandbox: opts.runner === 'docker' });
+      if (runner === 'docker' && !opts.probeOnly) await needDocker(ctx);
+      const s = await scoutAll(ctx, { roles: opts.role ? [opts.role] : all, probeOnly: opts.probeOnly, repo: opts.repo, reason: 'manual', sandbox: runner === 'docker' });
       emit(opts.probeOnly ? probeJson(s.probe) : { probe: s.probe, scout: s.summaries }, () => s.lines.join('\n'));
-    }, { runner: opts.runner as 'docker' | 'local' }));
+    }, { runner: opts.runner }));
 
   const notes = program.command('notes').description('The scout\'s notes (.basset/notes/) and facts');
   notes.command('show')
@@ -425,11 +470,34 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     .description('Print the JSON Schema for basset.yaml')
     .action(() => io.out(JSON.stringify(configJsonSchema(), null, 2)));
 
+  const sandbox = program.command('sandbox').description('The per-role Docker sandbox images');
+  sandbox.command('build')
+    .description(`Build the sandbox images from docker/*.Dockerfile, tagged <sandbox.image_prefix>/<name> (${SANDBOX_IMAGES.join(', ')})`)
+    .option('--only <names>', `comma-separated subset of ${SANDBOX_IMAGES.join(',')}`)
+    .action(async (opts: { only?: string }) => {
+      const names = opts.only ? opts.only.split(',').map((x) => x.trim()).filter(Boolean) : [...SANDBOX_IMAGES];
+      const unknown = names.filter((n) => !(SANDBOX_IMAGES as readonly string[]).includes(n));
+      if (unknown.length) throw new UserError(`unknown image(s): ${unknown.join(', ')} (known: ${SANDBOX_IMAGES.join(', ')})`);
+      const prefix = existsSync(g().config) ? loadConfig(g().config).config.sandbox.image_prefix : 'basset';
+      if (!existsSync(DOCKER_DIR)) throw new UserError(`no docker/ directory at ${DOCKER_DIR}; run this from a Basset checkout`);
+      await assertDockerReachable({ commands: { kind: 'docker' } as CoreContext['commands'] });
+      const built: string[] = [];
+      for (const n of names) {
+        const tag = `${prefix}/${n}`;
+        io.err(`building ${tag} from docker/${n}.Dockerfile`);
+        const code = await streamCommand('docker', ['build', '-f', `${DOCKER_DIR}${n}.Dockerfile`, '-t', tag, DOCKER_DIR], io);
+        if (code !== 0) throw new UserError(`docker build for ${tag} failed (exit ${code}); see the output above`);
+        built.push(tag);
+      }
+      emit({ built }, () => `built ${built.join(', ')}`);
+    });
+
   program.command('daemon')
     .description('Run the scheduler and workers until stopped (SIGTERM drains)')
     .action(() => withContext(async (ctx) => {
       assertSafeTarget(ctx.config);
       assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
+      await needDocker(ctx);
       const d = startDaemon(ctx, registry());
       io.err(`basset daemon running (pid ${process.pid}); SIGTERM or Ctrl-C to drain and stop`);
       const onSignal = () => { io.err('draining: no new claims, waiting for running jobs'); void d.stop(); };
@@ -446,6 +514,7 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     .action((opts: { maxSeconds?: number }) => withContext(async (ctx) => {
       assertSafeTarget(ctx.config);
       assertSessionDirSafe(ctx.config, ctx.baseDir ?? process.cwd());
+      await needDocker(ctx);
       const r = await tick(ctx, registry(), { maxSeconds: opts.maxSeconds });
       emit(r, () => `tick: ${r.clock} clock job(s) enqueued, ${r.queued} queue job(s) enqueued, ran ${r.ranMs} ms`);
     }));
@@ -456,14 +525,33 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     .option('--param <k=v>', 'job parameter (repeatable)', parseParam, {})
     .option('--priority <n>', 'claim priority', (v) => Number(v), 0)
     .option('--wait', 'wait for the job and exit with its outcome')
-    .action((kind: string, opts: { subject?: string; param: Record<string, unknown>; priority: number; wait?: boolean }) =>
+    .option('--now', 'an active job of this kind failed and waits to retry: run it now instead')
+    .option('--new', 'an active job of this kind failed and waits to retry: cancel it and enqueue a fresh one')
+    .action((kind: string, opts: { subject?: string; param: Record<string, unknown>; priority: number; wait?: boolean; now?: boolean; new?: boolean }) =>
       withContext(async (ctx) => {
         const reg = registry();
         if (!reg.get(kind)) throw new UserError(`Unknown job kind '${kind}' (known: ${reg.kinds().join(', ')})`);
+        if (opts.now && opts.new) throw new UserError('--now and --new cannot be used together');
         const blocked = ctx.controls.blocked(kind);
         if (blocked) throw new PausedError(`Not enqueued: ${blocked}`);
-        const { job, created } = ctx.queue.enqueue({ kind, subject: opts.subject ?? null, params: opts.param,
-          priority: opts.priority, createdBy: `cli:${g().as ?? osUser()}` });
+        if (SANDBOXED_KINDS.includes(kind)) await needDocker(ctx);
+        const enq = { kind, subject: opts.subject ?? null, params: opts.param, priority: opts.priority, createdBy: `cli:${g().as ?? osUser()}` };
+        const stale = ctx.queue.active(ctx.queue.dedupeKeyFor(enq));
+        if (stale && stale.state === 'queued' && stale.attempts > 0 && stale.error !== null) {
+          if (opts.now) {
+            ctx.queue.retryNow(stale.id);
+            io.err(`retrying ${stale.kind} ${stale.id} now`);
+          } else if (opts.new) {
+            ctx.queue.cancel(stale.id, `replaced by a new job (${human()})`);
+            io.err(`cancelled ${stale.kind} ${stale.id}`);
+          } else {
+            const at = failedAt(ctx, stale);
+            const ago = at ? `${Math.max(0, Math.round((Date.now() - Date.parse(at)) / 60_000))} min ago` : 'earlier';
+            throw new UserError(`${stale.kind} ${stale.id} failed ${ago} and retries at ${hhmm(stale.not_before)}: ${stale.error.split('\n')[0]}\n`
+              + 'Run it now with --now, or cancel it and start fresh with --new.');
+          }
+        }
+        const { job, created } = ctx.queue.enqueue(enq);
         if (!opts.wait) {
           emit({ job, created }, () => `${created ? 'enqueued' : 'already active'} ${job.kind} ${job.id}`);
           return;
@@ -475,12 +563,25 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
         if (final.state !== 'done') throw new JobFailedError(`job ${final.id} failed: ${final.error ?? final.state}`);
       }));
 
-  program.command('jobs')
-    .description('List jobs')
+  const jobs = program.command('jobs').description('List jobs (default), retry or cancel one');
+  jobs.command('list', { isDefault: true })
+    .description('List jobs; a failed job waiting to retry shows as "retrying <time>"')
     .option('--state <s>').option('--kind <k>')
     .action((opts: { state?: string; kind?: string }) => withContext((ctx) => {
       const rows = ctx.db.repos.jobs.list(opts);
-      emit(rows, () => table(rows as never, ['id', 'kind', 'subject', 'state', 'attempts', 'not_before', 'error']));
+      emit(rows, () => table(rows.map((j) => ({ ...j, state: displayState(j), error: j.error?.split('\n')[0] ?? null })) as never, ['id', 'kind', 'subject', 'state', 'attempts', 'not_before', 'error']));
+    }));
+  jobs.command('retry <id>')
+    .description('Run a queued job now (clears its retry wait); use it after fixing what made it fail')
+    .action((id: string) => withContext((ctx) => {
+      const j = ctx.queue.retryNow(id);
+      emit(j, () => `${j.kind} ${j.id} queued to run now${ctx.controls.isLive(ctx.controls.lock()) ? '' : ' (no daemon is running: basset tick or basset daemon runs it)'}`);
+    }));
+  jobs.command('cancel <id>')
+    .description('Cancel a queued job (running jobs stop with basset kill)')
+    .action((id: string) => withContext((ctx) => {
+      const j = ctx.queue.cancel(id, `cancelled by ${human()}`);
+      emit(j, () => `${j.kind} ${j.id} cancelled`);
     }));
 
   program.command('inspect <type> <id>')
@@ -634,13 +735,30 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
     }));
 
   program.command('doctor')
-    .description('Check config, db, plugins, harness CLIs, Docker, sinks and allowlists')
-    .action(() => withContext(async (ctx, loaded) => {
-      const checks = await doctor({ config: ctx.config, db: ctx.db, baseDir: loaded.dir, harnesses: ctx.harnesses });
-      emit(checks, () => table(checks as never, ['status', 'name', 'detail']));
-      const failed = checks.filter((c) => c.status === 'fail');
-      if (failed.length) throw new UserError(`${failed.length} check(s) failed: ${failed.map((c) => c.name).join(', ')}`);
-    }));
+    .description('Check config, db, plugins, harness CLIs, Docker, sinks and allowlists; never creates basset.db')
+    .action(async () => {
+      const loaded = loadConfig(g().config);
+      for (const w of loaded.warnings ?? []) io.err(`warning: ${w}`);
+      const runner = resolveRunner(undefined, loaded.config);
+      const scratch = openDb(':memory:');
+      const stateDb = openDbReadOnly(loaded.config.db);
+      const ctx = deps.context ? { ...deps.context(loaded), db: scratch }
+        : createContext(loaded.config, { db: scratch, secrets: loaded.secrets, baseDir: loaded.dir, runner });
+      try {
+        const checks = await doctor({ config: loaded.config, db: scratch, stateDb, baseDir: loaded.dir, harnesses: ctx.harnesses, runner });
+        emit(checks, () => formatChecks(checks));
+        const failed = checks.filter((c) => c.status === 'fail');
+        if (failed.length) throw new UserError(`${failed.length} check(s) failed: ${failed.map((c) => c.name).join(', ')}`);
+        if (!g().json) {
+          const pre = nextStepPrefix(runner);
+          io.out(['', 'Next steps:', stateDb ? `  ${pre}map list` : `  ${pre}init --no-scout --no-explore   create basset.db and the site map`].join('\n'));
+        }
+      } finally {
+        await ctx.mcp?.close();
+        scratch.close();
+        stateDb?.close();
+      }
+    });
 
   const prompts = program.command('prompts').description('Role prompt templates');
   prompts.command('render <role>')
@@ -667,19 +785,19 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
   harness.command('test <name>')
     .description('Run the harness conformance suite against one adapter')
     .option('--report [dir]', 'write JSON and markdown reports (default ./conformance-reports)')
-    .option('--runner <r>', 'docker (per-role sandboxes) or local (this machine)', 'docker')
+    .addOption(runnerAlias())
     .option('--cases <ids>', 'comma-separated case ids (default: every built case)')
     .option('--runs <n>', 'runs per case (default 3; a case passes at 2 of 3)', (v) => Number(v))
     .option('--demo-url <url>', 'demo app base URL for H6, H7 and H11', 'http://localhost:3100')
-    .action(async (name: string, opts: { report?: string | true; runner: string; cases?: string; runs?: number; demoUrl: string }) => {
-      if (opts.runner !== 'docker' && opts.runner !== 'local') throw new UserError('--runner must be docker or local');
+    .action(async (name: string, opts: { report?: string | true; runner?: string; cases?: string; runs?: number; demoUrl: string }) => {
+      const runner = resolveRunner(opts.runner);
       const pool = ALL_CASES;
       const ids = opts.cases?.split(',').map((s) => s.trim().toUpperCase());
       const cases = ids ? pool.filter((c) => ids.includes(c.id)) : [...pool];
       if (ids && cases.length !== ids.length) {
         throw new UserError(`Unknown case(s): ${ids.filter((i) => !pool.some((c) => c.id === i)).join(', ')} (built: ${pool.map((c) => c.id).join(', ')})`);
       }
-      const r = await runSuite({ harness: name, runner: opts.runner, cases, runs: opts.runs, demoBaseUrl: opts.demoUrl,
+      const r = await runSuite({ harness: name, runner, cases, runs: opts.runs, demoBaseUrl: opts.demoUrl,
         log: (l) => io.err(l) });
       if (opts.report) {
         const files = writeReport(r, typeof opts.report === 'string' ? opts.report : './conformance-reports');
@@ -694,8 +812,11 @@ export function buildProgram(deps: ProgramDeps = {}): Command {
 
 /** Waits for a job: polls if a live daemon will run it, else runs a worker for its kind here. */
 async function waitForJob(ctx: CoreContext, reg: JobRegistry, job: JobRow, io: Io): Promise<JobRow> {
+  // A failed attempt puts the job back in queued with an error; only an attempt made after we started counts,
+  // so a job that failed before (and was retried with --now) runs instead of returning its old error.
+  const startAttempts = job.attempts;
   const finished = (j: JobRow | undefined) =>
-    !j || TERMINAL.has(j.state) || (j.state === 'queued' && j.attempts > 0 && j.error !== null);
+    !j || TERMINAL.has(j.state) || (j.state === 'queued' && j.attempts > startAttempts && j.error !== null);
   const current = () => ctx.db.repos.jobs.get(job.id);
   if (ctx.controls.isLive(ctx.controls.lock())) {
     let last = '';
@@ -710,6 +831,38 @@ async function waitForJob(ctx: CoreContext, reg: JobRegistry, job: JobRow, io: I
     await pool.drain();
   }
   return current()!;
+}
+
+/** Job state for tables: a queued job with failed attempts shows when it retries. */
+function displayState(j: JobRow): string {
+  return j.state === 'queued' && j.attempts > 0 ? `retrying ${hhmm(j.not_before)}` : j.state;
+}
+
+/** When a job's last attempt failed: its last run's end (or start). */
+function failedAt(ctx: CoreContext, j: JobRow): string | null {
+  const run = ctx.db.repos.runs.byJob(j.id).at(-1);
+  return run?.ended_at ?? run?.started_at ?? null;
+}
+
+/** Doctor's table, with a `fix:` line under each warn and fail. */
+function formatChecks(checks: { status: string; name: string; detail: string; fix?: string }[]): string {
+  const w = Math.max(...checks.map((c) => c.name.length));
+  return checks.map((c) => `${c.status.padEnd(4)}  ${c.name.padEnd(w)}  ${c.detail}${c.fix ? `\n${' '.repeat(8 + w)}fix: ${c.fix}` : ''}`).join('\n');
+}
+
+/** Runs a command with its output streamed line by line to stderr; resolves its exit code. */
+function streamCommand(cmd: string, args: string[], io: Io): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const pipe = (s: NodeJS.ReadableStream) => {
+      let buf = '';
+      s.on('data', (c: Buffer) => { buf += c.toString(); let i; while ((i = buf.indexOf('\n')) >= 0) { io.err(buf.slice(0, i)); buf = buf.slice(i + 1); } });
+      s.on('end', () => { if (buf) io.err(buf); });
+    };
+    pipe(child.stdout!); pipe(child.stderr!);
+    child.on('error', (e) => reject(dockerUnavailable((e as NodeJS.ErrnoException).code === 'ENOENT' ? 'docker command not found' : e.message)));
+    child.on('close', (code) => resolve(code ?? 1));
+  });
 }
 
 export async function main(argv: string[], deps: ProgramDeps = {}): Promise<number> {

@@ -36,22 +36,46 @@ export function findLiteralSecrets(value: unknown, path: string[] = []): string[
   return out;
 }
 
-/** Replaces every string of the form ${NAME} with process env NAME. */
+/** Replaces every string of the form ${NAME} with process env NAME; unset ones are recorded with their key paths. */
 export function resolveEnv(value: unknown, env: Record<string, string | undefined>,
-  acc: { missing: Set<string>; secrets: Set<string> }): unknown {
+  acc: { missing: Set<string>; secrets: Set<string>; missingAt?: Map<string, string[][]> }, path: string[] = []): unknown {
   if (typeof value === 'string') {
     const m = ENV_REF.exec(value);
     if (!m) return value;
     const v = env[m[1]!];
-    if (v === undefined) { acc.missing.add(m[1]!); return value; }
+    if (v === undefined) {
+      acc.missing.add(m[1]!);
+      if (acc.missingAt) acc.missingAt.set(m[1]!, [...(acc.missingAt.get(m[1]!) ?? []), path]);
+      return value;
+    }
     if (v) acc.secrets.add(v);
     return v;
   }
-  if (Array.isArray(value)) return value.map((v) => resolveEnv(v, env, acc));
+  if (Array.isArray(value)) return value.map((v, i) => resolveEnv(v, env, acc, [...path, String(i)]));
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveEnv(v, env, acc)]));
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveEnv(v, env, acc, [...path, k])]));
   }
   return value;
+}
+
+/**
+ * The section a key path belongs to when that section is switched off in this config, else null
+ * (the key is in use). An unset ${VAR} is an error only where it is in use; elsewhere a warning.
+ */
+export function unusedSection(path: string[], config: BassetConfig): string | null {
+  const [top, second, third] = path;
+  if ((top === 'fix' || top === 'code_host') && !config.fix) return `${top} (fix is not configured)`;
+  if (top === 'notifications') {
+    if (!config.notifications.enabled) return 'notifications (notifications.enabled is false)';
+    if (second === 'sink_options' && third && third !== config.notifications.sink.email && third !== config.notifications.sink.sms) {
+      return `notifications.sink_options.${third} (not the selected email or SMS sink)`;
+    }
+  }
+  if (top === 'target' && second === 'account_creation' && !config.target.account_creation.enabled) {
+    return 'target.account_creation (enabled is false)';
+  }
+  if (top === 'review_pr' && !config.review_pr.enabled) return 'review_pr (enabled is false)';
+  return null;
 }
 
 function formatIssues(error: z.ZodError): string[] {
@@ -63,19 +87,28 @@ function formatIssues(error: z.ZodError): string[] {
 }
 
 export function parseConfig(raw: unknown, env: Record<string, string | undefined> = process.env):
-  { config: BassetConfig; secrets: string[] } {
+  { config: BassetConfig; secrets: string[]; warnings: string[] } {
   const literals = findLiteralSecrets(raw);
   if (literals.length) {
     throw new ConfigError('Secrets must be ${ENV} references, never literals:', literals);
   }
-  const acc = { missing: new Set<string>(), secrets: new Set<string>() };
+  const acc = { missing: new Set<string>(), secrets: new Set<string>(), missingAt: new Map<string, string[][]>() };
   const resolved = resolveEnv(raw, env, acc);
   const parsed = configSchema.safeParse(resolved);
   if (!parsed.success) throw new ConfigError('basset.yaml is invalid:', formatIssues(parsed.error));
-  if (acc.missing.size) {
-    throw new ConfigError('basset.yaml references unset environment variables:', [...acc.missing].sort());
+  const missing: string[] = [];
+  const warnings: string[] = [];
+  for (const name of [...acc.missing].sort()) {
+    const paths = acc.missingAt.get(name) ?? [];
+    const off = paths.map((p) => unusedSection(p, parsed.data));
+    if (off.length && off.every((o) => o !== null)) {
+      warnings.push(`\${${name}} is unset; it is used only by ${[...new Set(off)].join(', ')}, which is off. Set it before turning that on.`);
+    } else missing.push(`${name} (${paths.map((p) => p.join('.')).join(', ')})`);
   }
-  return { config: parsed.data, secrets: [...acc.secrets] };
+  if (missing.length) {
+    throw new ConfigError('basset.yaml references unset environment variables (set them in your shell or .env):', missing);
+  }
+  return { config: parsed.data, secrets: [...acc.secrets], warnings };
 }
 
 export function loadConfig(path: string, env: Record<string, string | undefined> = process.env): LoadedConfig {
@@ -87,7 +120,7 @@ export function loadConfig(path: string, env: Record<string, string | undefined>
   } catch (err) {
     throw new ConfigError(`Could not parse ${abs}: ${(err as Error).message}`);
   }
-  const { config, secrets } = parseConfig(raw, env);
+  const { config, secrets, warnings } = parseConfig(raw, env);
   const dir = dirname(abs);
   const rel = (p: string) => (isAbsolute(p) ? p : resolve(dir, p));
   config.db = rel(config.db);
@@ -95,7 +128,7 @@ export function loadConfig(path: string, env: Record<string, string | undefined>
   for (const k of ['what_good_looks_like', 'known_quirks', 'needs_design_call'] as const) {
     if (pc[k]) pc[k] = rel(pc[k]!);
   }
-  return { config, path: abs, dir, secrets, warnings: configWarnings(config) };
+  return { config, path: abs, dir, secrets, warnings: [...warnings, ...configWarnings(config)] };
 }
 
 /** Refuses to run against a production host unless allow_production is set. */

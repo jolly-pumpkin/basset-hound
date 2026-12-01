@@ -119,12 +119,15 @@ notifications:
         steps: [{ action: click, target: 'role=button[name="Text me a login code"]' }],
         expect: [{ channel: sms, template: login_code, within_s: 30 }] }
 
+# One harness CLI for every role, so one login is enough. Roles can use different CLIs; for a second
+# opinion on classify, sign in to Codex and swap the classify line for the commented one.
 harness:
   default: claude-code
   roles:
     explore:  { harness: claude-code, model: small }
     crawl_ui: { harness: claude-code, model: default }
-    classify: { harness: codex, model: default }
+    classify: { harness: claude-code, model: default }
+    # classify: { harness: codex, model: default }
     fix:      { harness: claude-code, model: large }
   models:
     claude-code: { small: null, default: null, large: null }
@@ -144,19 +147,22 @@ scout:                             # learns this environment during init (docs/a
   repo_scout: false                # optional: learn install, start and test commands (fix.* still win when set)
   notify_probe: { member: welcome }   # the flow the scout may trigger per account role, for notification facts
 
+# The fixer (Gate 2 drafts PRs) is off in the quick start: steps 1 to 7 need no code host or its
+# secrets. To turn it on, uncomment fix: and code_host: below, set the GITHUB_APP_* variables
+# (examples/.env.example) and see docs/config.md, "Fixer".
 # The fixer works on a git repository the code host serves. For the demo app that is the fixer repo
 # (fixtures/fixer-repo: the demo app's source with a bun unit suite), pushed to a repository of yours.
-fix:
-  repo: { url: 'https://github.com/example-org/demo', default_branch: main, workdir_setup: 'bun install' }
-  test_cmd: 'bun test'
-  single_test_cmd: 'bun test {file}'
-  test_globs: ['**/*.{test,spec}.*', '**/test_*.py', '**/*_test.go']
-  forbidden_paths: ['.github/**', 'infra/**', '**/migrations/**', '**/*.env*']
-  max_changed_lines: 200
-  max_open_prs: 5
-  per_hour: 1
-  revision_rounds: 1
-  preview_url_template: null
+# fix:
+#   repo: { url: 'https://github.com/example-org/demo', default_branch: main, workdir_setup: 'bun install' }
+#   test_cmd: 'bun test'
+#   single_test_cmd: 'bun test {file}'
+#   test_globs: ['**/*.{test,spec}.*', '**/test_*.py', '**/*_test.go']
+#   forbidden_paths: ['.github/**', 'infra/**', '**/migrations/**', '**/*.env*']
+#   max_changed_lines: 200
+#   max_open_prs: 5
+#   per_hour: 1
+#   revision_rounds: 1
+#   preview_url_template: null
 
 schedule:
   tz: UTC
@@ -170,11 +176,11 @@ limits:
 board: { tracker: tracker-local }
 # A GitHub App installed on the repo (preferred: a short-lived token per job), or a fine-grained
 # token: options { repo: example-org/demo, token: '${GITHUB_TOKEN}' } (doctor warns it is long-lived).
-code_host:
-  plugin: codehost-github
-  options:
-    repo: example-org/demo
-    app: { app_id: '${GITHUB_APP_ID}', private_key: '${GITHUB_APP_PRIVATE_KEY}', installation_id: '${GITHUB_APP_INSTALLATION_ID}' }
+# code_host:
+#   plugin: codehost-github
+#   options:
+#     repo: example-org/demo
+#     app: { app_id: '${GITHUB_APP_ID}', private_key: '${GITHUB_APP_PRIVATE_KEY}', installation_id: '${GITHUB_APP_INSTALLATION_ID}' }
 notifier: { plugin: notifier-console, options: {} }
 evidence: { plugin: evidence-local, options: { dir: ./evidence } }
 

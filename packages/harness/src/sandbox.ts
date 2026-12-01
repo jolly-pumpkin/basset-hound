@@ -88,14 +88,34 @@ export interface SandboxOptions {
   /** Chain the egress proxy to this proxy (CI or corporate networks). */
   upstreamProxy?: string;
   docker?: string;
+  /**
+   * Builds the error thrown when the Docker daemon does not answer (missing CLI, stopped daemon).
+   * The core passes one that raises a user-facing error; the default is a plain Error.
+   */
+  unavailable?: (detail: string) => Error;
+}
+
+/** The message for a Docker daemon that does not answer; `detail` is the first line of the docker error. */
+export function dockerUnavailableMessage(detail: string): string {
+  return `Docker isn't reachable (${detail}). Start Docker, or run with --runner local.`;
+}
+
+/** First non-empty line of a failed docker call (stderr when there is one). */
+export function dockerErrorLine(e: unknown): string {
+  const err = e as { stderr?: string | Buffer; message?: string; code?: string };
+  if (err?.code === 'ENOENT') return 'docker command not found';
+  const text = String(err?.stderr ?? '').trim() || String(err?.message ?? e);
+  return text.split('\n').map((l) => l.trim()).find(Boolean) ?? 'unknown error';
 }
 
 const PROXY_PORT = 3128;
 
 export class DockerSandbox implements ProcessRunner {
   readonly kind = 'docker' as const;
-  readonly #o: Required<Omit<SandboxOptions, 'image' | 'upstreamProxy'>> & Pick<SandboxOptions, 'image' | 'upstreamProxy'>;
+  readonly #o: Required<Omit<SandboxOptions, 'image' | 'upstreamProxy' | 'unavailable'>> & Pick<SandboxOptions, 'image' | 'upstreamProxy'>;
+  readonly #unavailable: (detail: string) => Error;
   readonly #ready = new Map<string, Promise<void>>();
+  #ping: Promise<void> | null = null;
 
   constructor(opts: SandboxOptions = {}) {
     this.#o = {
@@ -103,6 +123,16 @@ export class DockerSandbox implements ProcessRunner {
       egress: opts.egress ?? (() => ({ hosts: [] })), image: opts.image, upstreamProxy: opts.upstreamProxy,
       docker: opts.docker ?? 'docker',
     };
+    this.#unavailable = opts.unavailable ?? ((d) => new Error(dockerUnavailableMessage(d)));
+  }
+
+  /** Checks once that the Docker daemon answers; throws the `unavailable` error when it does not. */
+  ping(): Promise<void> {
+    if (!this.#ping) {
+      this.#ping = run(this.#o.docker, ['version', '--format', '{{.Server.Version}}'], { timeout: 15_000 })
+        .then(() => undefined, (e: unknown) => { this.#ping = null; throw this.#unavailable(dockerErrorLine(e)); });
+    }
+    return this.#ping;
   }
 
   networkName(role: string): string { return `basset-${role}`; }
@@ -138,6 +168,7 @@ export class DockerSandbox implements ProcessRunner {
 
   /** Creates the role's internal network and its egress proxy (idempotent). */
   async ensureRole(role: string): Promise<void> {
+    await this.ping();
     const policy = await this.#o.egress(role);
     const key = `${role}:${this.proxyName(role, policy)}`;
     let p = this.#ready.get(key);
@@ -185,6 +216,7 @@ export class DockerSandbox implements ProcessRunner {
 
   /** The docker0 gateway address, where the host's MCP server must listen to be reachable. */
   async hostGateway(): Promise<string> {
+    await this.ping();
     return this.#docker(['network', 'inspect', 'bridge', '--format', '{{(index .IPAM.Config 0).Gateway}}']);
   }
 
