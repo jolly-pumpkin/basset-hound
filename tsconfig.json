@@ -3,13 +3,8 @@
   "include": [
     "packages/*/src/**/*.ts",
     "packages/*/test/**/*.ts",
-    "conformance/**/*.ts",
     "scripts/**/*.ts",
-    "*.config.ts",
-    "prompts/**/*.ts"
+    "fixtures/fixer-repo/*.ts"
   ],
-  "exclude": [
-    "**/node_modules",
-    "conformance/fixtures/lint/**"
-  ]
+  "exclude": ["**/node_modules"]
 }

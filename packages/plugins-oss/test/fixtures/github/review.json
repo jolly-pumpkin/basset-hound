@@ -1,5 +1,0 @@
-{
-  "id": 5000000001, "node_id": "PRR_kwDOexample", "user": { "login": "example-reviewer", "id": 2000, "type": "User" },
-  "body": "", "state": "COMMENTED", "html_url": "https://github.com/example-org/demo/pull/1#pullrequestreview-5000000001",
-  "commit_id": "0000000000000000000000000000000000000000", "submitted_at": "2026-11-28T10:00:00Z", "author_association": "MEMBER"
-}

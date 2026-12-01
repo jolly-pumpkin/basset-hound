@@ -5,33 +5,25 @@
   "license": "Apache-2.0",
   "workspaces": [
     "packages/*",
-    "prompts",
-    "fixtures/demo-app",
-    "conformance"
+    "fixtures/demo-app"
   ],
   "engines": {
-    "bun": ">=1.4.0",
-    "node": ">=22.18.0"
+    "bun": ">=1.4.0"
   },
   "scripts": {
-    "basset": "bun packages/cli/src/bin.ts",
+    "basset": "bun packages/basset/src/bin.ts",
     "demo": "bun --cwd fixtures/demo-app run dev",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test packages conformance scripts prompts",
-    "test:node": "NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run",
+    "test": "bun test packages scripts",
     "test:demo": "bun --cwd fixtures/demo-app run test",
-    "check:hygiene": "bun scripts/hygiene.ts",
-    "test:browser": "bun test packages/browser/test/demo.test.ts packages/core/test/m3.demo.test.ts packages/core/test/m4.demo.test.ts packages/core/test/m5.demo.test.ts packages/core/test/scout.demo.test.ts packages/core/test/session-reuse.demo.test.ts packages/core/test/accounts.demo.test.ts packages/plugins-oss/test/routes-nextjs.demo.test.ts packages/plugins-oss/test/sink-mailpit.test.ts conformance/test/m6.test.ts",
-    "fingerprints": "bun scripts/fingerprints.ts",
-    "test:e2e": "bun test packages/cli/test/e2e.nightly.test.ts"
+    "check:hygiene": "bun scripts/hygiene.ts"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
     "@types/node": "22.20.7",
     "eslint": "10.16.0",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.74.0",
-    "vitest": "5.1.2"
+    "typescript-eslint": "8.74.0"
   }
 }

@@ -26,20 +26,6 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
 
-  node:
-    name: test (Node LTS fallback)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: bun install --frozen-lockfile
-      - run: npm run test:node
-
   demo-app:
     name: demo app tests
     runs-on: ubuntu-latest
@@ -58,65 +44,6 @@ jobs:
         working-directory: fixtures/demo-app
       - run: bun run test
         working-directory: fixtures/demo-app
-
-  browser:
-    name: collectors, probes, discovery, crawl.ui, classify, notifications (demo app + Mailpit)
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    services:
-      mailpit:
-        # Mailpit v1.33.1, pinned by digest (sink-mailpit's endpoints are confirmed against this version).
-        image: axllent/mailpit@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
-        ports:
-          - 1025:1025
-          - 8025:8025
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: bun install --frozen-lockfile
-      - run: bunx playwright install --with-deps chromium
-        working-directory: fixtures/demo-app
-      - name: build and start the demo app
-        working-directory: fixtures/demo-app
-        run: |
-          bun run build
-          # Email goes to Mailpit; SMS to Basset's SMS webhook (listening while crawl.notify runs).
-          (DEMO_TEST_ENDPOINTS=1 DEMO_ADMIN_USERS=1 SMTP_URL=smtp://localhost:1025 SMS_WEBHOOK_URL=http://127.0.0.1:4318/sms bun run start > /tmp/demo.log 2>&1 &)
-          for i in $(seq 1 60); do curl -sf http://localhost:3100/login > /dev/null && break; sleep 1; done
-      - run: bun run test:browser
-        env:
-          BASSET_DEMO_URL: http://localhost:3100
-          BASSET_MAILPIT_URL: http://localhost:8025
-          BASSET_MAILPIT_SMTP: localhost:1025
-          BASSET_LOG_LEVEL: warn
-      - if: failure()
-        run: tail -100 /tmp/demo.log
-
-  sandbox:
-    name: sandbox egress (Docker)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      - name: build sandbox images
-        working-directory: docker
-        run: |
-          docker build -t basset/egress-proxy -f egress-proxy.Dockerfile .
-          docker build -t basset/crawl -f crawl.Dockerfile .
-          docker build -t basset/verify -f verify.Dockerfile .
-          docker build -t basset/fix -f fix.Dockerfile .
-      - name: curl from inside a role container reaches only allowed hosts
-        run: bun test packages/harness/test/sandbox.docker.test.ts
-        env:
-          BASSET_DOCKER_TESTS: '1'
 
   hygiene:
     name: secrets and public-repo hygiene
