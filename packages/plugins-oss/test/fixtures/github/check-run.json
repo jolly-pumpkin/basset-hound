@@ -1,5 +1,0 @@
-{
-  "id": 6000000001, "head_sha": "0000000000000000000000000000000000000000", "name": "ci", "status": "completed",
-  "conclusion": "success", "started_at": "2026-11-28T10:00:00Z", "completed_at": "2026-11-28T10:05:00Z",
-  "app": { "slug": "github-actions" }
-}

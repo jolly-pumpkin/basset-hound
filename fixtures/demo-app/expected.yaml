@@ -1,7 +1,7 @@
 # Ground truth for the demo app: every planted bug, decoy and product-call ticket.
-# Tests compare Basset's findings to this list. Fingerprints come from core/fingerprint.ts:
-# `bun scripts/fingerprints.ts --write` recomputes them against a running demo app, and
-# packages/core/test/m3.demo.test.ts checks that the detectors still produce them.
+# The demo app's own Playwright suite (tests/) checks that each bug is really there. Use this list to
+# score Basset's findings by hand. The fingerprint values are from the alpha's detectors (tag `alpha`);
+# the current hunter's findings fingerprint differently, so match on route and behavior instead.
 # account: the test account whose session reaches the route (member or admin).
 
 planted:

@@ -1,196 +1,76 @@
-# basset.yaml for the demo app (fixtures/demo-app). Start the app with `bun run demo`,
-# copy examples/.env.example to .env, then: basset --config examples/basset.yaml init
-# Full reference: `basset config schema`, and docs/config.md.
-version: 1
-name: demo
-db: ./basset.db
+# basset.yaml for the demo app (fixtures/demo-app). Start the app with `bun run demo`, then:
+#   bun run basset --config examples/basset.yaml run hunter
+# Basset gives the agents no tools of its own beyond the `basset` command. Each agent uses the browser MCP
+# servers and plugins its harness already has (for example `claude mcp add playwright -- npx @playwright/mcp@latest`),
+# signed in to the app the way you set that tool up.
+# Relative paths resolve against this file's directory.
 
-plugins:
-  - '@basset/plugins-oss'
+db: ../.basset/basset.db              # findings, verdicts, runs
+evidence_dir: ../.basset/evidence     # evidence/<run_id>/ per run
+state_dir: ../.basset                 # locks, run logs, fixer worktrees
 
 target:
   base_url: http://localhost:3100
-  allowed_hosts: [localhost:3100]
-  third_party_hosts: []
-  auth: { plugin: auth-form-login, options: { login_path: /login } }   # remove to use auth-recipe (the scout's verified login)
-  # Saved logins (off by default: every browser job logs in from scratch). For SSO with an MFA push
-  # you approve on your phone, log in once per account and reuse the session until it stops working:
-  # session:
-  #   reuse: true                  # save each account's session and reuse it
-  #   dir: ./.basset/sessions      # 0700 dir, 0600 files; never inside a workdir, evidence or notes
-  #   max_age_h: 24                # log in again after this even if the session still works
-  #   login_timeout_s: 120         # per-step login wait: time to approve the push
-  # Learned account creation (off by default). basset init learns how an admin creates a test account
-  # in the app's own UI, code verifies it, and later runs replay it with no model:
-  # account_creation:
-  #   enabled: true
-  #   creator_role: admin            # signs in as this configured account (null = logged-out signup)
-  #   task: "Open the servicing admin page, open the test account generator, fill out the modal, wait until the new account appears in the test account table, then read its username and password from that row"
-  #   start: /servicing/admin
-  #   roles: [member]                # one recipe per role
-  #   credentials: app               # app: read them back from the page; basset: type generated ones
-  #   populate_timeout_s: 600        # longest wait for an asynchronous generator
-  #   email_template: null           # credentials: basset only, e.g. "basset+{{rand}}@sink.test"
-  #   max_live: 10
-  #   max_per_day: 20
-  #   ttl_h: 168                     # retired after this (the retire recipe needs your approval)
-  #   pool: { member: 0 }            # accounts kept ready per role
-  accounts:                        # test accounts only
-    - { id: member, role: member, username: '${DEMO_MEMBER_USER}', password: '${DEMO_MEMBER_PASS}',
-        email: member@sink.test, phone: '+15005550006', locale: en-US }
-    - { id: admin, role: admin, username: '${DEMO_ADMIN_USER}', password: '${DEMO_ADMIN_PASS}',
-        email: admin@sink.test, locale: fr-FR }
-  denylist:
-    selectors: ['[data-danger]', 'button:has-text("Delete account")']
-    routes: ['/billing/cancel']
-  expected_status: { '/logout': [401, 302] }
+  start_urls: [/, /dashboard, /settings, /settings/profile, /settings/address, /settings/timezone, /settings/account,
+    /settings/notifications, /settings/phone, /team, /support, /billing, /billing/plans, /pricing, /reports, /help,
+    /activity, /forgot-password]
+  allowed_origins: [http://localhost:3100, http://localhost:8025]
+  inbox_url: http://localhost:8025    # Mailpit; remove to skip the hunter's notifications mode
+  test_recipients: ['*@sink.test', '+15005550006']   # the only addresses agents may make the app message
 
-discovery:
-  sitemap: auto
-  route_sources: []
-  seeds: ['/', '/settings']
-  pinned_flows:                    # timing probes run on these
-    - { id: invite-teammate, task: 'Invite a teammate', start: /team }
-    - { id: time-zone, task: 'Change the time zone', start: /settings/timezone }
-    - { id: contact-support, task: 'Contact support', start: /support }
-    - { id: billing-address, task: 'Change the billing address', start: /settings/address }
-  explore: { max_depth: 4, max_pages: 500 }
+# The fixer's repository. For the demo, `bun fixtures/fixer-repo/build.ts .basset/fixer-repo` makes a
+# throwaway copy of the demo app with a bare origin.
+repo:
+  path: ../.basset/fixer-repo/src
+  base: main
+  remote: origin
+  test_command: bun test
+  setup_command: ln -s "$(git rev-parse --git-common-dir)/../node_modules" node_modules   # runs in each fresh worktree, e.g. bun install
+  # pr_command: gh pr create --draft --base {base} --head {branch} --title {title} --body-file {body_file}
 
-crawl:
-  surfaces:
-    - { id: app, routes: ['/**'], runs_per_day: 2 }
-  modes: [functional, console, usability, visual]
-  steps_per_run: 40
-  slow_ms: 7000                    # crawl_ui functional mode: do not file slow pages under this
-  viewports: [{ w: 1280, h: 800 }, { w: 375, h: 812 }]
-  replays: 3
-  triage_min_label: confirmed
-  ignore:
-    console: ['ResizeObserver loop']
-    network_hosts: []
+# webhook: https://hooks.slack.com/services/...   # one line per run, as {"text": "..."}
 
-notifications:
-  enabled: true
-  sink: { email: sink-mailpit, sms: sink-sms-webhook }
-  sink_options: { sink-mailpit: { url: 'http://localhost:8025' } }   # start the demo with SMTP_URL=smtp://localhost:1025
-  sms_webhook: { host: 127.0.0.1, port: 4318 }                       # ...and SMS_WEBHOOK_URL=http://127.0.0.1:4318/sms
-  sink_allowlist: { email_domains: [sink.test], phone_numbers: ['+15005550006'] }
-  trigger: { plugin: null }
-  template_header: X-Template      # how a captured message names its template
-  settle_s: 5                      # after the expected messages arrive, wait this long for duplicates
-  opt_out:                         # how to unsubscribe an account (flows with opt_out_first), and undo it
-    steps: [{ action: navigate, target: /settings/notifications },
-            { action: uncheck, target: 'role=checkbox[name="Email me product updates"]' }]
-    undo_steps: [{ action: navigate, target: /settings/notifications },
-                 { action: check, target: 'role=checkbox[name="Email me product updates"]' }]
-  flows:
-    - { id: welcome, via: ui, task: 'Resend the welcome email', start: /settings/account,
-        steps: [{ action: click, target: 'role=button[name="Resend welcome email"]' }],
-        expect: [{ channel: email, template: welcome, within_s: 30 }] }
-    - { id: login-alert, via: ui, task: 'Send a test sign-in alert', start: /settings/account,
-        steps: [{ action: click, target: 'role=button[name="Send a test sign-in alert"]' }],
-        expect: [{ channel: email, template: login_alert, within_s: 30 }] }
-    - { id: login-alert-fr, via: ui, account: admin, task: 'Send a test sign-in alert', start: /settings/account,
-        steps: [{ action: click, target: 'role=button[name="Send a test sign-in alert"]' }],
-        expect: [{ channel: email, template: login_alert, within_s: 30 }] }
-    - { id: data-export, via: ui, task: 'Request a data export', start: /settings/account,
-        steps: [{ action: click, target: 'role=button[name="Send me a data export"]' }],
-        expect: [{ channel: email, template: data_export, within_s: 30 }] }
-    - { id: receipt, via: ui, task: 'Buy extra storage', start: /billing,
-        steps: [{ action: click, target: 'role=button[name="Add 50 GB storage ($4.00)"]' }],
-        expect: [{ channel: email, template: receipt, within_s: 30 }] }
-    - { id: product-update-opted-out, via: ui, task: 'Ask for the product update after unsubscribing', start: /settings/notifications,
-        opt_out_first: true, steps: [{ action: click, target: 'role=button[name="Send me the latest product update"]' }],
-        expect: [{ channel: email, template: product_update, within_s: 30, marketing: true }] }
-    - { id: newsletter, via: ui, task: 'Ask for the newsletter', start: /settings/notifications,
-        steps: [{ action: click, target: 'role=button[name="Send me the newsletter"]' }],
-        expect: [{ channel: email, template: newsletter, within_s: 30, marketing: true }] }
-    - { id: password-reset, via: ui, task: 'Request a password reset', start: /forgot-password,
-        steps: [{ action: type, target: '#email', value: '{{account.email}}' }, { action: click, target: 'role=button[name="Send reset link"]' }],
-        expect: [{ channel: email, template: password_reset, within_s: 120 }] }
-    - { id: team-invite, via: ui, task: 'Invite a teammate', start: /team,
-        steps: [{ action: type, target: "role=textbox[name=\"Teammate's email\"]", value: '{{account.email}}' },
-                { action: click, target: 'role=button[name="Send invite"]' }],
-        expect: [{ channel: email, template: team_invite, within_s: 30 }] }
-    - { id: phone-verify, via: ui, task: 'Verify the phone number', start: /settings/phone,
-        steps: [{ action: click, target: 'role=button[name="Verify this number"]' }],
-        expect: [{ channel: sms, template: phone_verify, within_s: 30 }] }
-    - { id: login-code, via: ui, task: 'Text me a login code', start: /settings/phone,
-        steps: [{ action: click, target: 'role=button[name="Text me a login code"]' }],
-        expect: [{ channel: sms, template: login_code, within_s: 30 }] }
+# A harness is a command template; the runner pipes the filled prompt to it on stdin, in the run's evidence
+# directory (the fixer: its worktree). Placeholders (shell-quoted for you): {model} {prompt_file} {evidence_dir}
+# {cwd} {role} {run_id}; {args} is the role's args, inserted as written. The harness loads its own MCP servers,
+# plugins and settings as usual.
+harnesses:
+  claude: claude -p --model {model} --output-format json {args}
+  codex: codex exec -m {model} --json --skip-git-repo-check {args} -
+  opencode: opencode run -m {model} --format json {args} < {prompt_file}
+  gemini: gemini -m {model} --output-format json {args}
 
-# One harness CLI for every role, so one login is enough. Roles can use different CLIs; for a second
-# opinion on classify, sign in to Codex and swap the classify line for the commented one.
-harness:
-  default: claude-code
-  roles:
-    explore:  { harness: claude-code, model: small }
-    crawl_ui: { harness: claude-code, model: default }
-    classify: { harness: claude-code, model: default }
-    # classify: { harness: codex, model: default }
-    fix:      { harness: claude-code, model: large }
-  models:
-    claude-code: { small: null, default: null, large: null }
-  timeout_s: { explore: 120, crawl_ui: 900, crawl_notify: 300, classify: 180, fix: 2700 }
-
-review_pr:                         # OPEN: optional AI PR reviewer, off by default
-  enabled: false
-  harness: null
-  model: null
-
-scout:                             # learns this environment during init (docs/architecture.md, "The scout")
-  enabled: true
-  refresh_after_auth_failures: 3   # per role, in 24 h: guard queues scout.refresh
-  refresh_cron: '0 5 * * 1'        # weekly refresh
-  notes_dir: ./.basset/notes
-  notes_token_cap: 1500            # {{notes.environment}} per role prompt
-  repo_scout: false                # optional: learn install, start and test commands (fix.* still win when set)
-  notify_probe: { member: welcome }   # the flow the scout may trigger per account role, for notification facts
-
-# The fixer (Gate 2 drafts PRs) is off in the quick start: steps 1 to 7 need no code host or its
-# secrets. To turn it on, uncomment fix: and code_host: below, set the GITHUB_APP_* variables
-# (examples/.env.example) and see docs/config.md, "Fixer".
-# The fixer works on a git repository the code host serves. For the demo app that is the fixer repo
-# (fixtures/fixer-repo: the demo app's source with a bun unit suite), pushed to a repository of yours.
-# fix:
-#   repo: { url: 'https://github.com/example-org/demo', default_branch: main, workdir_setup: 'bun install' }
-#   test_cmd: 'bun test'
-#   single_test_cmd: 'bun test {file}'
-#   test_globs: ['**/*.{test,spec}.*', '**/test_*.py', '**/*_test.go']
-#   forbidden_paths: ['.github/**', 'infra/**', '**/migrations/**', '**/*.env*']
-#   max_changed_lines: 200
-#   max_open_prs: 5
-#   per_hour: 1
-#   revision_rounds: 1
-#   preview_url_template: null
-
-schedule:
-  tz: UTC
-  queue_poll_s: 30
-
-limits:
-  daily_spend_usd: 25
-  precision_pause_below: 0.5
-  evidence_retention_days: 30
-
-board: { tracker: tracker-local }
-# A GitHub App installed on the repo (preferred: a short-lived token per job), or a fine-grained
-# token: options { repo: example-org/demo, token: '${GITHUB_TOKEN}' } (doctor warns it is long-lived).
-# code_host:
-#   plugin: codehost-github
-#   options:
-#     repo: example-org/demo
-#     app: { app_id: '${GITHUB_APP_ID}', private_key: '${GITHUB_APP_PRIVATE_KEY}', installation_id: '${GITHUB_APP_INSTALLATION_ID}' }
-notifier: { plugin: notifier-console, options: {} }
-evidence: { plugin: evidence-local, options: { dir: ./evidence } }
-
-product_context:
-  what_good_looks_like: ../fixtures/demo-app/product-context/what_good_looks_like.md
-  known_quirks: ../fixtures/demo-app/product-context/known_quirks.md
-  needs_design_call: ../fixtures/demo-app/product-context/needs_design_call.md
-
-sandbox:
-  registry_hosts: ['registry.npmjs.org:443']   # the setup phase (workdir_setup) may reach only these
-
-production_hosts: []
-allow_production: false
+# Each role's args carry that harness's own permission and sandbox flags. Claude Code is shown below: in
+# headless runs it only uses tools it is allowed, so allow your browser server's tools here or in your Claude
+# settings. `mcp__playwright` is a server added as `playwright`; a plugin's server is
+# `mcp__plugin_<plugin>_<server>` (see `claude mcp list`).
+# For the others (check `<cli> --help` for your version):
+#   codex:    the agent CLI writes basset.db, so the read-only default sandbox is not enough:
+#             --sandbox workspace-write --add-dir <state_dir> (fixer: --full-auto)
+#   gemini:   non-interactive runs allow only read-only tools unless approved: --approval-mode yolo
+#             (add --sandbox to run tools in its container)
+#   opencode: tool permissions come from your opencode.json ("permission")
+# Check a harness with: basset run smoke --harness <name> (uses the model and args of a role that uses it)
+roles:
+  hunter:
+    harness: claude
+    model: sonnet
+    schedule: "0 9,15 * * *"
+    daily_cap: 4
+    args: --allowedTools mcp__playwright Write 'Bash(basset finding list:*)' 'Bash(basset finding add:*)'
+  verifier:
+    harness: claude
+    model: sonnet
+    schedule: "*/30 * * * *"
+    daily_cap: 48
+    args: --allowedTools mcp__playwright 'Bash(basset finding:*)'
+  fixer:
+    harness: claude
+    model: opus
+    schedule: "0 * * * *"
+    daily_cap: 8
+    timeout_minutes: 45
+    args: >-
+      --permission-mode acceptEdits --allowedTools mcp__playwright Read Edit Write Glob Grep
+      'Bash(git status:*)' 'Bash(git diff:*)' 'Bash(git log:*)' 'Bash(git add:*)' 'Bash(git commit:*)'
+      'Bash(bun test:*)' 'Bash(bun install:*)' 'Bash(basset finding:*)'

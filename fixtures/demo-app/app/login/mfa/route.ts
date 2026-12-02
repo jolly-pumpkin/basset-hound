@@ -13,7 +13,7 @@ export async function GET(req: Request) {
   if (!p.approved) return new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
   mfa().pending.delete(id);
   const res = new Response(null, { status: 303, headers: { Location: '/' } });
-  res.headers.append('Set-Cookie', `${SESSION_COOKIE}=${newSession(p.userId)}; Path=/; HttpOnly; SameSite=Lax`);
+  res.headers.append('Set-Cookie', `${SESSION_COOKIE}=${newSession(p.userId)}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax`);
   res.headers.append('Set-Cookie', `${PENDING_COOKIE}=; Path=/; Max-Age=0`);
   return res;
 }

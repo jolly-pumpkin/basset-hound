@@ -1,89 +1,109 @@
-# Quick start: the demo app in under 15 minutes
+# Quick start
 
-This walks through Basset against `fixtures/demo-app`: a small Next.js app with planted bugs, decoys and a mail flow. Every step lists its rough time on a laptop with a warm package cache. Steps 1–6 need no model and no login. Step 7 needs a signed-in harness CLI.
+Run all three loops once against the demo app (a Next.js app with planted bugs), then point Basset at your own
+app and schedule it. Allow 20 minutes; the agent runs take 1 to 5 minutes each.
 
-## 0. Prerequisites (check: 1 min)
+## 1. Install
 
-- Bun 1.4 or later (`bun --version`)
-- Git
-- Docker is optional. With it, agents run in per-role sandboxes and Mailpit catches the demo's mail. Without it, every command below takes `--runner local` (agents run unsandboxed on this machine, which is fine for the demo app and never for a real target), and you skip the notification parts.
-- For step 7 only: one harness CLI signed in with its own login, such as `claude auth login`. Basset never uses API keys. `examples/basset.yaml` uses Claude Code for every role.
+You need:
 
-## 1. Install (2 min)
+- [Bun](https://bun.sh) 1.4 or later;
+- one harness CLI, signed in with its own login: [Claude Code](https://docs.claude.com/en/docs/claude-code)
+  (`claude`) is what `examples/basset.yaml` uses. Codex, OpenCode and Gemini CLI templates are there too;
+- a browser tool in that harness's environment. Basset does not supply one: the agents use the MCP servers and
+  plugins your harness already loads. This guide uses [Playwright MCP](https://github.com/microsoft/playwright-mcp)
+  (needs Node 22+ and Google Chrome, or add `--browser chromium`).
 
 ```sh
-git clone <this repository> basset && cd basset
+git clone https://github.com/jolly-pumpkin/basset-hound && cd basset-hound
 bun install
-bunx playwright install chromium        # the browser Basset drives
+bun run demo          # the demo app on http://localhost:3100; leave it running
 ```
 
-## 2. Start the demo app (and Mailpit, with Docker) (2 min)
+In another terminal, from the repo root. `bun run basset` is the `basset` command; `-c` picks the config:
 
 ```sh
-docker run -d --name mailpit -p 1025:1025 -p 8025:8025 axllent/mailpit:v1.33.1    # skip without Docker
-cd fixtures/demo-app && bun run build && \
-  DEMO_TEST_ENDPOINTS=1 SMTP_URL=smtp://localhost:1025 SMS_WEBHOOK_URL=http://127.0.0.1:4318/sms bun run start &
-cd ../..
+alias basset='bun run basset -c examples/basset.yaml'
 ```
 
-Open http://localhost:3100. The test accounts are `member@sink.test` / `demo-member` and `admin@sink.test` / `demo-admin`. They are fixture values, not real credentials.
+## 2. Give the harness a signed-in browser
 
-## 3. Configure (1 min)
-
-The commands below use the local runner. With Docker, build the sandbox images once (`bun run basset --config examples/basset.yaml sandbox build`, about 10 minutes) and leave out `--runner local` everywhere.
+Add Playwright MCP to Claude Code with a persistent profile, so a sign-in survives between runs:
 
 ```sh
-cp examples/.env.example .env && set -a && . ./.env && set +a
-bun run basset --config examples/basset.yaml --runner local doctor
+claude mcp add --scope user playwright -- npx @playwright/mcp@latest --user-data-dir ~/.cache/basset-browser
 ```
 
-`doctor` prints the runner first, then checks the config, plugins, harness CLIs, Docker (skipped with `--runner local`) and sinks. Every warning and failure has a `fix:` line under it. Without a signed-in CLI the harness line fails, which is expected until step 7; without Mailpit the email sink line warns. `doctor` never creates `basset.db`: step 4 does.
+Sign that browser in once: start `claude`, ask it to "open http://localhost:3100/login with playwright", sign in
+as `member@sink.test` / `demo-member` in the window that opens, and quit. The session stays in
+`~/.cache/basset-browser`. Agents never sign in; they report `blocked` when the session has expired, and you sign in
+the same way again. (Add `--headless` to the `claude mcp add` line afterwards if the runs should not open windows.)
 
-## 4. Discover the site (2 min, no model)
+`examples/basset.yaml` allows the server's tools with `--allowedTools mcp__playwright`. If your browser tool is
+named differently (`claude mcp list`; a plugin's server is `mcp__plugin_<plugin>_<server>`), change that, or allow it
+in your Claude settings. Check the whole setup with `basset run smoke`.
+
+## 3. Hunt
 
 ```sh
-bun run basset --config examples/basset.yaml --runner local init --no-scout --no-explore
-bun run basset --config examples/basset.yaml --runner local map list
+basset run hunter                                   # random start page and mode
+basset run hunter --mode functional --start-url /settings
+basset finding list
+basset finding show 1
 ```
 
-`--no-scout` works here because `examples/basset.yaml` configures `auth-form-login`. Discovery builds routes from the seeds, the pinned flows and the sitemap.
+The hunter explores for 20 to 40 browser actions and files at most 3 findings. Its screenshots, console and
+network excerpts are under `.basset/evidence/<run_id>/` (the agent runs in that folder); the full agent transcript is in
+`.basset/runs/<run_id>/output.log`. A run that ends without the final JSON line is recorded as `error`.
 
-## 5. Find bugs without a model (3 min)
+Modes: `functional`, `console`, `usability`, `visual`, `timing`, and `notifications`. Notifications needs a test
+inbox: start [Mailpit](https://mailpit.axllent.org) (`docker run -p 1025:1025 -p 8025:8025 axllent/mailpit`) and
+the demo app with `SMTP_URL=smtp://localhost:1025 bun run demo`.
+
+## 4. Verify and review
 
 ```sh
-bun run basset --config examples/basset.yaml --runner local run probe.timing --wait     # double submit, slow network, back/refresh, two tabs
-bun run basset --config examples/basset.yaml --runner local run crawl.notify --wait     # every email and SMS check (needs Mailpit)
-bun run basset --config examples/basset.yaml --runner local jobs
+basset run verifier     # replays every new finding: confirmed, duplicate or rejected, each with a reason
+basset review           # you: [a]pprove for the fixer, [r]eject with a reason, [s]kip
+basset status
 ```
 
-The probes and the notification checks are deterministic code. They find the planted double-submit, slow-network, back/refresh and two-tab bugs, and the planted email and SMS bugs (raw `{{first_name}}`, duplicate receipt, broken reset link, and so on).
+## 5. Fix
 
-If a job fails (Mailpit not running, say), it waits five minutes and retries; `jobs` shows it as `retrying <time>`. Running the same `run` again tells you so instead of waiting on the old error: add `--now` to run it again at once, or `--new` to start a fresh one. `jobs retry <id>` and `jobs cancel <id>` do the same by id.
-
-## 6. Look at what was found (1 min)
+The fixer works in a git repository. For the demo, build a throwaway copy of the demo app with a bare `origin`
+(the planted-bug comments and answer key are left out):
 
 ```sh
-bun run basset --config examples/basset.yaml --runner local ui          # http://127.0.0.1:4317
-bun run basset --config examples/basset.yaml --runner local metrics
+bun fixtures/fixer-repo/build.ts .basset/fixer-repo
 ```
 
-The UI lists tickets, and findings become tickets only after `classify` confirms them (step 7), so the board is empty until then. Until a findings view lands, `jobs` and `inspect job <id>` show each run and its evidence.
+`examples/basset.yaml` points `repo.path` at it. Opening a pull request needs a real GitHub remote, so for the demo
+replace the default `pr_command` with one that only prints:
 
-## 7. With a model (3 min plus model time)
+```yaml
+repo:
+  pr_command: echo https://example.test/pull/{branch}
+```
 
 ```sh
-bun run basset --config examples/basset.yaml --runner local scout                # learn login, readiness, notifications; verified facts go live
-bun run basset --config examples/basset.yaml --runner local run crawl.ui --wait
-bun run basset --config examples/basset.yaml --runner local tick                 # classify: replays, dedupe, tickets
-bun run basset --config examples/basset.yaml --runner local triage               # Gate 1
+basset run fixer
+git -C .basset/fixer-repo/origin.git log --oneline main..basset/fix-1   # the pushed fix
 ```
 
-With Docker and the images built (`sandbox build`), drop `--runner local` and every agent runs in its own sandbox. `basset daemon` runs everything on its schedule. To try the fixer, uncomment `fix:` and `code_host:` in `examples/basset.yaml` and set the `GITHUB_APP_*` variables (see [config.md](config.md), "Fixer").
+The fixer takes the oldest approved finding, writes a test that fails first, fixes it, runs the test command and
+commits. Then the runner reruns the test command, pushes `basset/fix-<id>` and runs `pr_command`
+(`gh pr create --draft ...` by default) with its own credentials. A finding that is ambiguous or a product call
+(try the annual-price-with-no-discount case on `/billing/plans`) ends `refused` with the fixer's reason.
 
-## Next
+## 6. Your own app
 
-- [config.md](config.md) and [config-reference.md](config-reference.md): every setting.
-- [harness.md](harness.md): signing in each CLI (claude, codex, opencode, gemini), and conformance.
-- [plugins.md](plugins.md): writing your own tracker, notifier, auth or route source.
-- [security.md](security.md): what each agent can and cannot reach.
-- Logging in to your own app through SSO with an MFA push: set `target.session.reuse: true` and `login_timeout_s: 120` (see the commented block in `examples/basset.yaml`), run `basset auth login` and approve the push. Keep `.basset/` (or at least `.basset/sessions/`) in your `.gitignore`: saved sessions are live logins.
+Copy `examples/basset.yaml` next to your project as `basset.yaml` and change:
+
+- `target`: `base_url`, a dozen `start_urls`, `allowed_origins` (include the inbox), `inbox_url`, and
+  `test_recipients` (the only addresses agents may make the app message);
+- `repo`: `path`, `test_command`, and `setup_command` (for example `bun install` or `npm ci`; it runs in each fresh
+  worktree);
+- `roles`: harness, model, schedule, daily cap, and the harness's permission flags in `args`.
+
+Use a test environment and test accounts, and sign your harness's browser tool in to it. Then `basset run smoke`,
+one `basset run hunter`, and `basset start`: [scheduling.md](scheduling.md). Read [security.md](security.md) first.
