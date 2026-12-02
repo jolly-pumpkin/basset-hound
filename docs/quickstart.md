@@ -41,7 +41,7 @@ the same way again. (Add `--headless` to the `claude mcp add` line afterwards if
 
 `examples/basset.yaml` allows the server's tools with `--allowedTools mcp__playwright`. If your browser tool is
 named differently (`claude mcp list`; a plugin's server is `mcp__plugin_<plugin>_<server>`), change that, or allow it
-in your Claude settings. Check the whole setup with `basset smoke claude`.
+in your Claude settings. Check the whole setup with `basset run smoke`.
 
 ## 3. Hunt
 
@@ -65,7 +65,7 @@ the demo app with `SMTP_URL=smtp://localhost:1025 bun run demo`.
 ```sh
 basset run verifier     # replays every new finding: confirmed, duplicate or rejected, each with a reason
 basset review           # you: [a]pprove for the fixer, [r]eject with a reason, [s]kip
-basset stats
+basset status
 ```
 
 ## 5. Fix
@@ -105,6 +105,5 @@ Copy `examples/basset.yaml` next to your project as `basset.yaml` and change:
   worktree);
 - `roles`: harness, model, schedule, daily cap, and the harness's permission flags in `args`.
 
-Use a test environment and test accounts, and sign your harness's browser tool in to it. Then `basset smoke claude`,
-one `basset run hunter`, and
-schedule it: [scheduling.md](scheduling.md). Read [security.md](security.md) first.
+Use a test environment and test accounts, and sign your harness's browser tool in to it. Then `basset run smoke`,
+one `basset run hunter`, and `basset start`: [scheduling.md](scheduling.md). Read [security.md](security.md) first.

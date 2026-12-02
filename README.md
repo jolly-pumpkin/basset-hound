@@ -30,8 +30,8 @@ has.
    push token.
 3. **The store and agent CLI**: `basset.db` (`findings`, `verdicts`, `runs`) and
    `basset finding add | list | show | set-status`, which checks each status change against the caller's role.
-4. **Review**: `basset review` to approve or reject confirmed findings, `basset stats` for precision and duplicate
-   rate.
+4. **Review**: `basset review` to approve or reject confirmed findings, `basset status` for what is running and where
+   the findings stand.
 
 ## Quick start (demo app)
 
@@ -48,25 +48,25 @@ bun run basset -c examples/basset.yaml run verifier
 bun run basset -c examples/basset.yaml review             # approve or reject what the verifier confirmed
 bun fixtures/fixer-repo/build.ts .basset/fixer-repo       # a throwaway copy of the demo app for the fixer
 bun run basset -c examples/basset.yaml run fixer
-bun run basset -c examples/basset.yaml stats
+bun run basset -c examples/basset.yaml status
 ```
 
-Then schedule the three `basset run` lines with cron or launchd, or keep `basset loop` running:
+Then `basset start` to run the loops on their schedules (or call `basset run <role>` from cron):
 [docs/scheduling.md](docs/scheduling.md).
 
 ## Commands
 
 | Command | For |
 | --- | --- |
-| `basset run hunter\|verifier\|fixer [--mode m] [--start-url u]` | one run of a loop (cron calls this) |
-| `basset loop [roles...]` | run the loops on their schedules without cron |
+| `basset start [roles...]` | start the scheduler in the background; each role runs on its schedule (`--foreground` for launchd, systemd, containers) |
+| `basset stop [--now]` | stop the scheduler; runs in progress finish, or stop now with `--now` |
+| `basset status [--json]` | scheduler up or not, each role running now or its next and last run, findings by status, precision, duplicate rate |
+| `basset run hunter\|verifier\|fixer [--mode m] [--start-url u]` | one run now (cron calls this) |
+| `basset run smoke [--harness h]` | one short run that checks a harness's shell, agent CLI, browser tool and summary line |
 | `basset review` | approve (optional note for the fixer) or reject (with a reason) each confirmed finding |
-| `basset stats [--json]` | counts by status, precision, duplicate rate, runs per role |
-| `basset smoke <harness> [--model m]` | one short run that checks a harness's shell, agent CLI, browser tool and summary line |
-| `basset finding add [json] [--file f]` | file a finding (agents); an exact fingerprint match returns the existing id |
-| `basset finding list [--status s] [--recent] [--json]` | list findings |
-| `basset finding show <id> [--json]` | one finding with its status history |
-| `basset finding set-status <id> <status> [--reason r] [--of id]` | change status (agents and humans) |
+
+The agents use one more command, `basset finding add | list | show | set-status`; you can use `basset finding list`
+and `basset finding show <id>` to look closer.
 
 `--config`/`-c` or `BASSET_CONFIG` selects `basset.yaml` (default `./basset.yaml`).
 
@@ -76,7 +76,7 @@ A harness is a command template in `basset.yaml`. The runner fills `{model}`, `{
 appends the role's `args` (permission and sandbox flags) and pipes the prompt on stdin. The harness brings its own
 tools: whatever MCP servers, plugins and settings it loads normally, including the browser and its sign-in. Templates for
 Claude Code, Codex, OpenCode and Gemini CLI are in [examples/basset.yaml](examples/basset.yaml); check a new one
-with `basset smoke <harness>`. The agent ends its reply with one line:
+with `basset run smoke --harness <name>`. The agent ends its reply with one line:
 `{"role":"hunter","status":"ok|refused|blocked","summary":"...","finding_ids":[1]}`.
 
 ## Repository layout

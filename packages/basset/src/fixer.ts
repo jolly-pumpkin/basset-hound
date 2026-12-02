@@ -52,6 +52,12 @@ function cleanup(cfg: Config, job: FixerJob, dropBranch: boolean): void {
   if (dropBranch) tryGit(cfg.repo!.path, 'branch', '-D', job.branch);
 }
 
+/** The run was stopped: the finding goes back to approved and the worktree and branch are dropped. */
+export function abortFixer(cfg: Config, store: Store, job: FixerJob, reason: string): void {
+  if (store.get(job.findingId)!.status === 'fixing') store.setStatus(job.findingId, 'approved', { actor: 'runner', reason });
+  cleanup(cfg, job, true);
+}
+
 export async function finishFixer(cfg: Config, store: Store, job: FixerJob, r: { status: string; summary: string },
   log: (s: string) => void): Promise<{ status: string; summary: string }> {
   const repo = cfg.repo!;

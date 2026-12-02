@@ -50,7 +50,7 @@ harnesses:
 #   gemini:   non-interactive runs allow only read-only tools unless approved: --approval-mode yolo
 #             (add --sandbox to run tools in its container)
 #   opencode: tool permissions come from your opencode.json ("permission")
-# Try any harness with: basset smoke <harness> --model <model>
+# Check a harness with: basset run smoke --harness <name> (uses the model and args of a role that uses it)
 roles:
   hunter:
     harness: claude

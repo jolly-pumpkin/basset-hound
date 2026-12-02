@@ -1,7 +1,21 @@
 # Scheduling
 
-Each loop is one command: `basset run hunter`, `basset run verifier`, `basset run fixer`. Start them from cron,
-launchd, a CI schedule, or `basset loop`. The roles never call each other; they only change finding status in
+The simplest way is Basset's own scheduler:
+
+```sh
+basset start                  # in the background; each role runs on roles.<role>.schedule
+basset status                 # is it up, what is running, next and last run per role, findings
+basset stop                   # stop scheduling; a run in progress finishes
+basset stop --now             # and stop runs in progress (recorded as "stopped"; a fix in progress goes back to approved)
+basset start hunter verifier  # only these roles
+```
+
+It logs to `<state_dir>/scheduler.log` and keeps its pid in `<state_dir>/scheduler.pid`. Under launchd, systemd or
+in a container, run `basset start --foreground` instead. Schedules use cron syntax in local time (a sixth leading
+field means seconds); a role left out of `roles:` never runs.
+
+Each loop is also one command, `basset run hunter`, `basset run verifier`, `basset run fixer`, so cron, launchd or a
+CI schedule can call them directly instead. The roles never call each other; they only change finding status in
 `basset.db`, so any mix of schedules works.
 
 Every run is safe to start at any time:
@@ -20,7 +34,7 @@ Every run is safe to start at any time:
 - **Webhook.** With `webhook:` set, every finished run POSTs `{"text": "basset hunter ok: <summary> [#12]"}`
   (Slack incoming webhooks accept this as is).
 
-## cron (Linux, macOS)
+## cron (Linux, macOS), instead of basset start
 
 `crontab -e`, with your project directory and the `PATH` that has `bun`, `basset` and your harness CLI
 (`claude`, `codex`, ...):
@@ -36,7 +50,10 @@ BASSET_CONFIG=/home/me/myapp/basset.yaml
 
 If `basset` is not on your `PATH`, use `bun /path/to/basset-hound/packages/basset/src/bin.ts` instead.
 
-## launchd (macOS)
+## launchd (macOS), instead of basset start
+
+The simplest launchd setup keeps `basset start --foreground` running (`RunAtLoad` and `KeepAlive`). To schedule
+each run with launchd instead:
 
 One agent per role in `~/Library/LaunchAgents/`. The hunter at 09:00 and 15:00:
 
@@ -70,16 +87,3 @@ For the verifier and the fixer, copy it with `Label` `dev.basset.verifier` / `de
 `run fixer`, and replace `StartCalendarInterval` with `<key>StartInterval</key><integer>1800</integer>` (every 30
 minutes) or `<integer>3600</integer>` (hourly). Load each with
 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.basset.hunter.plist`.
-
-## basset loop
-
-Without cron or launchd, keep one process running:
-
-```sh
-basset loop                 # all roles that have a harness, each on roles.<role>.schedule
-basset loop hunter verifier # only these
-```
-
-It starts `basset run <role>` as a child process at each scheduled time (cron syntax, local time; a sixth leading
-field means seconds), so the lock, cap and webhook behave exactly as above. Stop it with Ctrl-C; a run in
-progress finishes on its own.

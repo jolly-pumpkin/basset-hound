@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { Store } from '../src/db.ts';
-import { formatStats, review, stats } from '../src/review.ts';
+import { review } from '../src/review.ts';
 
 function seeded() {
   const s = new Store(':memory:');
@@ -22,20 +22,4 @@ test('review approves, rejects with a required reason, skips and quits', async (
   expect(s.get(ids[2]!)!.status).toBe('confirmed');
   expect(printed.join('\n')).toContain('answer a, r, s or q');
   expect(s.verdicts(ids[1]!).at(-1)!.actor).toBe('human');
-});
-
-test('stats: precision from human decisions, duplicate rate, counts', async () => {
-  const { s, ids } = seeded();
-  s.setStatus(ids[0]!, 'approved', { actor: 'human' });
-  s.setStatus(ids[1]!, 'rejected', { actor: 'human', reason: 'meh' });
-  s.setStatus(ids[2]!, 'approved', { actor: 'human' });
-  s.startRun({ id: 'r1', role: 'hunter' });
-  s.finishRun('r1', { status: 'ok' });
-  const st = stats(s);
-  expect(st).toMatchObject({ total: 4, human_approved: 2, human_rejected: 1, duplicate_rate: 0.25, runs_7d: { hunter: { ok: 1 } } });
-  expect(st.precision).toBeCloseTo(2 / 3);
-  const text = formatStats(st);
-  expect(text).toContain('precision: 67%');
-  expect(text).toContain('duplicate rate: 25%');
-  expect(formatStats(stats(new Store(':memory:')))).toContain('precision: -');
 });

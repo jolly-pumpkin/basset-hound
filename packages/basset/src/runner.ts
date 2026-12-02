@@ -1,11 +1,11 @@
 // `basset run <role>`: lock, cap, fill the prompt, pipe it to the harness (which brings its own tools: browser MCP,
 // plugins) on stdin, keep the last JSON line as the run summary, record it, post a webhook line.
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Config, Role } from './config.ts';
 import { Store } from './db.ts';
-import { finishFixer, prepareFixer, type FixerJob } from './fixer.ts';
+import { abortFixer, finishFixer, prepareFixer, type FixerJob } from './fixer.ts';
 
 export const PROMPTS_DIR = resolve(import.meta.dir, '..', '..', '..', 'prompts');
 const BIN = resolve(import.meta.dir, 'bin.ts');
@@ -82,9 +82,14 @@ async function postWebhook(url: string, text: string, log: (s: string) => void):
   } catch (e) { log(`webhook failed: ${(e as Error).message}`); }
 }
 
+/** The harness process of the run in progress, so SIGTERM (`basset stop --now`) can stop it. */
+let active: ChildProcess | null = null;
+let stopping = false;
+
 function runHarness(cmd: string, prompt: string, cwd: string, env: Record<string, string>, logPath: string, timeoutMs: number): Promise<{ code: number | null; stdout: string }> {
   return new Promise((done) => {
     const child = spawn('sh', ['-c', cmd], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    active = child;
     const log = openSync(logPath, 'a');
     writeSync(log, `$ ${cmd}\n`);
     let stdout = '';
@@ -102,12 +107,15 @@ export async function runRole(cfg: Config, role: Role, opts: RunOptions = {}): P
   const log = opts.log ?? ((s: string) => process.stderr.write(`basset ${role}: ${s}\n`));
   const rand = opts.random ?? Math.random;
   const rc = cfg.roles[role];
-  if (!cfg.harnesses[rc.harness]) throw new Error(`roles.${role}.harness "${rc.harness}" is not defined in harnesses`);
+  if (!cfg.harnesses[rc.harness]) throw new Error(`the ${role} is off: add roles.${role} to basset.yaml`);
   for (const d of ['locks', 'runs', 'bin']) mkdirSync(join(cfg.state_dir, d), { recursive: true });
 
   const release = acquireLock(join(cfg.state_dir, 'locks', `${role}.lock`));
   if (!release) { log('another run holds the lock; skipping'); return { runId: null, status: 'skipped', summary: 'locked', findingIds: [] }; }
   const store = new Store(cfg.db);
+  const onTerm = () => { stopping = true; if (active?.pid) try { process.kill(-active.pid, 'SIGTERM'); } catch { /* gone */ } };
+  stopping = false;
+  process.on('SIGTERM', onTerm);
   let job: FixerJob | null = null;
   let started: string | null = null;
   try {
@@ -144,6 +152,7 @@ export async function runRole(cfg: Config, role: Role, opts: RunOptions = {}): P
       Object.assign(inputs, job.inputs);
     }
 
+    if (stopping) throw new Error('stopped by basset stop --now');
     store.startRun({ id: runId, role, harness: rc.harness, model: rc.model });
     started = runId;
     log(`run ${runId} started${inputs.mode ? ` (${inputs.mode} from ${inputs.start_url})` : ''}; log ${join(runDir, 'output.log')}`);
@@ -153,7 +162,10 @@ export async function runRole(cfg: Config, role: Role, opts: RunOptions = {}): P
     let status: string = s?.status ?? 'error';
     let summary = s?.summary ?? `no final JSON line (exit ${code}); see ${logPath}`;
     const findingIds = s?.finding_ids ?? [];
-    if (job) ({ status, summary } = await finishFixer(cfg, store, job, { status, summary }, log));
+    if (stopping) {
+      status = 'stopped'; summary = 'stopped by basset stop --now';
+      if (job) abortFixer(cfg, store, job, summary);
+    } else if (job) ({ status, summary } = await finishFixer(cfg, store, job, { status, summary }, log));
     store.finishRun(runId, { status, summary, findingIds, exitCode: code, logPath });
     const line = `basset ${role} ${status}: ${summary}${findingIds.length ? ` [${findingIds.map((i) => `#${i}`).join(' ')}]` : ''}`;
     log(line);
@@ -164,6 +176,7 @@ export async function runRole(cfg: Config, role: Role, opts: RunOptions = {}): P
     if (job && store.get(job.findingId)?.status === 'fixing') store.setStatus(job.findingId, 'approved', { actor: 'runner', reason: `run failed: ${(e as Error).message}` });
     throw e;
   } finally {
+    process.off('SIGTERM', onTerm);
     store.close();
     release();
   }

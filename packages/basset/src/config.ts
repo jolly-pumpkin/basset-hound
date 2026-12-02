@@ -58,7 +58,8 @@ export function parseConfig(text: string, path: string | null): Config {
   const roles = {} as Record<Role, RoleConfig>;
   for (const role of ROLES) {
     const rc = obj(rolesRaw[role]);
-    const harness = typeof rc.harness === 'string' ? rc.harness : Object.keys(harnesses)[0];
+    // A role left out of roles: is off. A listed role without a harness uses the first one.
+    const harness = !rolesRaw[role] ? undefined : typeof rc.harness === 'string' ? rc.harness : Object.keys(harnesses)[0];
     if (rolesRaw[role] && (!harness || !harnesses[harness])) throw new Error(`basset.yaml: roles.${role}.harness "${harness}" is not in harnesses`);
     roles[role] = {
       harness: harness ?? '', model: typeof rc.model === 'string' ? rc.model : '',
