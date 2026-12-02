@@ -83,7 +83,7 @@ export function program(): Command {
       out(JSON.stringify(r));
       if (r.status === 'error') process.exitCode = 1;
     });
-  p.command('smoke <harness>').description('One short run checking a harness: shell, agent CLI, browser MCP, summary line')
+  p.command('smoke <harness>').description('One short run checking a harness: shell, agent CLI, its browser tool, summary line')
     .option('-m, --model <model>', 'model (default: the model of the first role using this harness)')
     .option('--args <args>', 'extra harness args (default: that role\'s args)')
     .action(async (harness: string, o: { model?: string; args?: string }) => {
@@ -114,9 +114,6 @@ export function program(): Command {
       const store = openStore(cfg());
       try { const s = stats(store); out(o.json ? JSON.stringify(s) : formatStats(s)); } finally { store.close(); }
     });
-  p.command('login').description('Open the browser profile visibly so you can sign in once')
-    .option('--url <url>', 'page to open (default: target.base_url)')
-    .action(async (o: { url?: string }) => { await (await import('./login.ts')).login(loadConfig(cfg()), o); });
   return p;
 }
 

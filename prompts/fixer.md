@@ -23,14 +23,15 @@ than no fix.
 - Your working directory is a fresh git worktree of the app: `{{worktree}}`, on branch `{{branch}}`, made from
   `{{base}}`.
 - Test command (run from the worktree): `{{test_command}}`
-- The running app, if you need to see the bug: {{base_url}} (signed in; origins you may visit: {{allowed_origins}})
+- The running app, if you need to see the bug: {{base_url}} (origins you may visit: {{allowed_origins}})
 - Save screenshots under: `{{evidence_dir}}`
 
 ## Tools you have
 
 - The code in your working directory: read, search, edit and create files.
 - Your shell, for the test command and for `git status`, `git diff`, `git log`, `git add`, `git commit`.
-- A browser (the `browser` MCP tools) signed in to the running app.
+- Whatever browser tool your environment gives you (a browser MCP server or plugin), if you need to see the bug in
+  the running app. You can fix most bugs from the code and a test alone.
 - The `basset` command: `basset finding show {{finding_id}}` and
   `basset finding set-status {{finding_id}} refused --reason "<why>"`.
 

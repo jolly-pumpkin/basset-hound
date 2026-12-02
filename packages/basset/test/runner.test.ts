@@ -62,6 +62,7 @@ describe('runRole with a stub harness', () => {
     const { dir, cfg } = stubConfig(`
 cat > "$(dirname "$0")/stdin.txt"
 echo "role=$BASSET_ROLE token=\${GH_TOKEN:-none}" > "$(dirname "$0")/env.txt"
+pwd > "$(dirname "$0")/cwd.txt"
 basset finding add '{"title":"Broken","severity":"low","category":"visual","url":"http://localhost:3999/a","steps":["open"],"actual":"bad"}' > /dev/null
 printf '%s\n' '{"type":"result","result":"done\\n{\\"role\\":\\"hunter\\",\\"status\\":\\"ok\\",\\"summary\\":\\"filed one\\",\\"finding_ids\\":[1]}"}'
 `);
@@ -74,7 +75,8 @@ printf '%s\n' '{"type":"result","result":"done\\n{\\"role\\":\\"hunter\\",\\"sta
     expect(stdin).toContain('http://localhost:3999/a');
     expect(stdin).not.toMatch(/\{\{\w+\}\}/);
     expect(readFileSync(join(dir, 'env.txt'), 'utf8').trim()).toBe('role=hunter token=none');
-    expect(existsSync(join(cfg.state_dir, 'runs', r.runId!, 'mcp.json'))).toBe(true);
+    expect(existsSync(join(cfg.state_dir, 'runs', r.runId!, 'mcp.json'))).toBe(false);
+    expect(readFileSync(join(dir, 'cwd.txt'), 'utf8').trim()).toBe(join(cfg.evidence_dir, r.runId!));
     const store = new Store(cfg.db);
     expect(store.get(1)!.run_id).toBe(r.runId);
     expect(store.runs()[0]).toMatchObject({ role: 'hunter', status: 'ok', model: 'm1' });

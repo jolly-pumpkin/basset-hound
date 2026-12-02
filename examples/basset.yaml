@@ -1,11 +1,13 @@
 # basset.yaml for the demo app (fixtures/demo-app). Start the app with `bun run demo`, then:
-#   bun run basset --config examples/basset.yaml login        # sign in once (member@sink.test / demo-member)
 #   bun run basset --config examples/basset.yaml run hunter
+# Basset gives the agents no tools of its own beyond the `basset` command. Each agent uses the browser MCP
+# servers and plugins its harness already has (for example `claude mcp add playwright -- npx @playwright/mcp@latest`),
+# signed in to the app the way you set that tool up.
 # Relative paths resolve against this file's directory.
 
 db: ../.basset/basset.db              # findings, verdicts, runs
 evidence_dir: ../.basset/evidence     # evidence/<run_id>/ per run
-state_dir: ../.basset                 # locks, run logs, the browser profile
+state_dir: ../.basset                 # locks, run logs, fixer worktrees
 
 target:
   base_url: http://localhost:3100
@@ -15,13 +17,6 @@ target:
   allowed_origins: [http://localhost:3100, http://localhost:8025]
   inbox_url: http://localhost:8025    # Mailpit; remove to skip the hunter's notifications mode
   test_recipients: ['*@sink.test', '+15005550006']   # the only addresses agents may make the app message
-
-browser:
-  headless: true
-  # profile: ../.basset/profile               # default: <state_dir>/profile; `basset login` signs it in
-  # mcp_command: npx -y @playwright/mcp@0.0.86  # any browser MCP that takes Playwright MCP's flags
-  # channel: chrome                            # chrome (default; needs Google Chrome), msedge, or chromium
-  # executable_path: /path/to/chrome            # overrides channel
 
 # The fixer's repository. For the demo, `bun fixtures/fixer-repo/build.ts .basset/fixer-repo` makes a
 # throwaway copy of the demo app with a bare origin.
@@ -35,22 +30,26 @@ repo:
 
 # webhook: https://hooks.slack.com/services/...   # one line per run, as {"text": "..."}
 
-# A harness is a command template; the runner pipes the filled prompt to it on stdin. Placeholders
-# (shell-quoted for you): {model} {mcp_config} {mcp_script} {mcp_script_toml} {opencode_config}
-# {prompt_file} {evidence_dir} {cwd} {role} {run_id}; {args} is the role's args, inserted as written.
+# A harness is a command template; the runner pipes the filled prompt to it on stdin, in the run's evidence
+# directory (the fixer: its worktree). Placeholders (shell-quoted for you): {model} {prompt_file} {evidence_dir}
+# {cwd} {role} {run_id}; {args} is the role's args, inserted as written. The harness loads its own MCP servers,
+# plugins and settings as usual.
 harnesses:
-  claude: claude -p --model {model} --mcp-config {mcp_config} --strict-mcp-config --output-format json --add-dir {evidence_dir} {args}
-  codex: codex exec -m {model} --json --skip-git-repo-check -c mcp_servers.browser.command={mcp_script_toml} {args} -
-  opencode: OPENCODE_CONFIG={opencode_config} opencode run -m {model} --format json {args} < {prompt_file}
-  gemini: GEMINI_CLI_SYSTEM_SETTINGS_PATH={mcp_config} gemini -m {model} --output-format json {args}
+  claude: claude -p --model {model} --output-format json {args}
+  codex: codex exec -m {model} --json --skip-git-repo-check {args} -
+  opencode: opencode run -m {model} --format json {args} < {prompt_file}
+  gemini: gemini -m {model} --output-format json {args}
 
-# Each role's args carry that harness's own permission and sandbox flags. Claude Code is shown below.
+# Each role's args carry that harness's own permission and sandbox flags. Claude Code is shown below: in
+# headless runs it only uses tools it is allowed, so allow your browser server's tools here or in your Claude
+# settings. `mcp__playwright` is a server added as `playwright`; a plugin's server is
+# `mcp__plugin_<plugin>_<server>` (see `claude mcp list`).
 # For the others (check `<cli> --help` for your version):
 #   codex:    the agent CLI writes basset.db, so the read-only default sandbox is not enough:
 #             --sandbox workspace-write --add-dir <state_dir> (fixer: --full-auto)
 #   gemini:   non-interactive runs allow only read-only tools unless approved: --approval-mode yolo
 #             (add --sandbox to run tools in its container)
-#   opencode: tool permissions come from opencode.json ("permission"); the runner writes only the MCP part
+#   opencode: tool permissions come from your opencode.json ("permission")
 # Try any harness with: basset smoke <harness> --model <model>
 roles:
   hunter:
@@ -58,13 +57,13 @@ roles:
     model: sonnet
     schedule: "0 9,15 * * *"
     daily_cap: 4
-    args: --allowedTools mcp__browser Write 'Bash(basset finding list:*)' 'Bash(basset finding add:*)'
+    args: --allowedTools mcp__playwright Write 'Bash(basset finding list:*)' 'Bash(basset finding add:*)'
   verifier:
     harness: claude
     model: sonnet
     schedule: "*/30 * * * *"
     daily_cap: 48
-    args: --allowedTools mcp__browser 'Bash(basset finding:*)'
+    args: --allowedTools mcp__playwright 'Bash(basset finding:*)'
   fixer:
     harness: claude
     model: opus
@@ -72,6 +71,6 @@ roles:
     daily_cap: 8
     timeout_minutes: 45
     args: >-
-      --permission-mode acceptEdits --allowedTools mcp__browser Read Edit Write Glob Grep
+      --permission-mode acceptEdits --allowedTools mcp__playwright Read Edit Write Glob Grep
       'Bash(git status:*)' 'Bash(git diff:*)' 'Bash(git log:*)' 'Bash(git add:*)' 'Bash(git commit:*)'
       'Bash(bun test:*)' 'Bash(bun install:*)' 'Bash(basset finding:*)'

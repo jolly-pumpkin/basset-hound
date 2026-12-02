@@ -1,4 +1,4 @@
-// basset.yaml: the target, the repo, the browser profile, harness command templates and per-role settings.
+// basset.yaml: the target, the repo, harness command templates and per-role settings.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -20,7 +20,6 @@ export interface Config {
   db: string; evidence_dir: string; state_dir: string;
   target: { base_url: string; start_urls: string[]; allowed_origins: string[]; inbox_url: string | null; test_recipients: string[] };
   repo: { path: string; base: string; remote: string; test_command: string; setup_command: string | null; pr_command: string } | null;
-  browser: { profile: string; headless: boolean; mcp_command: string; channel: string; executable_path: string | null };
   webhook: string | null;
   harnesses: Record<string, string>;
   roles: Record<Role, RoleConfig>;
@@ -29,7 +28,6 @@ export interface Config {
 const DEFAULT_CAP: Record<Role, number> = { hunter: 4, verifier: 48, fixer: 8 };
 const DEFAULT_SCHEDULE: Record<Role, string> = { hunter: '0 9,15 * * *', verifier: '*/30 * * * *', fixer: '0 * * * *' };
 const DEFAULT_PR = 'gh pr create --draft --base {base} --head {branch} --title {title} --body-file {body_file}';
-const DEFAULT_MCP = 'npx -y @playwright/mcp@0.0.86';
 
 type Raw = Record<string, unknown>;
 const obj = (v: unknown): Raw => (v && typeof v === 'object' && !Array.isArray(v) ? v as Raw : {});
@@ -54,7 +52,7 @@ export function parseConfig(text: string, path: string | null): Config {
   const t = obj(raw.target);
   const base = str(t.base_url, 'target.base_url').replace(/\/$/, '');
   const r = raw.repo ? obj(raw.repo) : null;
-  const b = obj(raw.browser);
+  if (raw.browser) throw new Error('basset.yaml: "browser" is gone; agents use the browser tools (MCP servers, plugins) their harness environment provides');
   const harnesses = Object.fromEntries(Object.entries(obj(raw.harnesses)).map(([k, v]) => [k, str(v, `harnesses.${k}`)]));
   const rolesRaw = obj(raw.roles);
   const roles = {} as Record<Role, RoleConfig>;
@@ -89,13 +87,6 @@ export function parseConfig(text: string, path: string | null): Config {
       setup_command: typeof r.setup_command === 'string' ? r.setup_command : null,
       pr_command: typeof r.pr_command === 'string' ? r.pr_command : DEFAULT_PR,
     } : null,
-    browser: {
-      profile: typeof b.profile === 'string' ? at(b.profile) : resolve(stateDir, 'profile'),
-      headless: b.headless !== false,
-      mcp_command: typeof b.mcp_command === 'string' ? b.mcp_command : DEFAULT_MCP,
-      channel: typeof b.channel === 'string' ? b.channel : 'chrome',
-      executable_path: typeof b.executable_path === 'string' ? b.executable_path : null,
-    },
     webhook: typeof raw.webhook === 'string' ? raw.webhook : null,
     harnesses, roles,
   };

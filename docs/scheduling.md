@@ -12,6 +12,10 @@ Every run is safe to start at any time:
   day. Over the cap, a run exits at once (`skipped: daily cap reached`).
 - **Nothing to do.** The verifier exits when nothing is `new`; the fixer exits when nothing is `approved`. Skipped
   runs start no agent and do not count toward the cap.
+- **One browser profile.** The agents use your harness's browser tool. Chromium lets one process at a time use a
+  persistent profile, so if the hunter and verifier can overlap and share Playwright MCP's `--user-data-dir`, the
+  second one fails to open the browser and reports `blocked`. Stagger the schedules, or run Playwright MCP with
+  `--isolated --storage-state <file>` (each run starts from the saved sign-in in its own browser).
 - **Timeout.** `roles.<role>.timeout_minutes` (default 30) kills a harness that runs too long.
 - **Webhook.** With `webhook:` set, every finished run POSTs `{"text": "basset hunter ok: <summary> [#12]"}`
   (Slack incoming webhooks accept this as is).

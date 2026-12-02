@@ -22,8 +22,9 @@ A run that files a guess, a matter of taste, or intended behavior is worse than 
 
 ## Tools you have
 
-- A browser (the `browser` MCP tools) already signed in to the app. Its screenshots are saved under the evidence
-  directory. It can read the console and the network requests of the current page.
+- Whatever browser tool your environment gives you (a browser MCP server or plugin, such as Playwright). Use it
+  to drive the app, read the console and network requests, and take screenshots. If you have no browser tool, or
+  it is not signed in to the app, stop and report `blocked`.
 - A file writer, for evidence files and finding JSON under the evidence directory.
 - The `basset` command in your shell. Use only `basset finding list` and `basset finding add`.
 
@@ -55,7 +56,8 @@ A run that files a guess, a matter of taste, or intended behavior is worse than 
      message cost two).
 4. When something looks wrong, reproduce it once from a fresh page load. If it does not happen again, drop it.
 5. For each bug that reproduced, save evidence in `{{evidence_dir}}`:
-   - a screenshot named `finding-<n>.png` (take it with the browser tool, filename `finding-<n>.png`);
+   - a screenshot named `finding-<n>.png` (your working directory is the evidence directory, so a relative
+     filename lands there; if your browser tool saves somewhere else, list the path it reports instead);
    - `finding-<n>-console.txt` with the relevant console lines and `finding-<n>-network.txt` with the relevant
      requests (method, URL, status, and a short excerpt of the response), when they matter.
 6. Write the finding as JSON to `{{evidence_dir}}/finding-<n>.json` and run

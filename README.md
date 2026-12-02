@@ -5,7 +5,7 @@ and draft fixes, with one human gate in the middle.
 
 | Loop | Default cadence | Does |
 | --- | --- | --- |
-| **hunter** | 09:00 and 15:00 | Uses the app in a signed-in browser from a random start page in a random mode (functional, console, usability, visual, timing, notifications) and files findings as `new`. No code access. |
+| **hunter** | 09:00 and 15:00 | Uses the app through the browser tool its environment provides, from a random start page in a random mode (functional, console, usability, visual, timing, notifications) and files findings as `new`. No code access. |
 | **verifier** | every 30 min | Dedupes and replays `new` findings, then sets `confirmed`, `duplicate` or `rejected` with a reason. Leaves a finding `new` when unsure. |
 | **fixer** | hourly, one finding | Takes the oldest `approved` finding, writes a test that fails first, fixes it, commits. The runner pushes the branch and opens a draft PR. Refuses ambiguous findings and product or design calls. |
 
@@ -18,29 +18,31 @@ new ──verifier──▶ confirmed ──human (basset review)──▶ appro
  └─▶ duplicate, rejected                                                      └─▶ refused
 ```
 
-Basset itself is only four pieces, about 900 lines of TypeScript plus three prompts:
+Basset itself is only four pieces, about 850 lines of TypeScript plus three prompts. It gives the agents no
+tools beyond the `basset` command: they use the browser MCP servers and plugins their harness environment already
+has.
 
 1. **`basset.yaml`**: the target, start URLs, allowed origins, test inbox, the repo and its test command, and per
    role a harness (a command template), a model and a schedule.
-2. **The runner**, `basset run <role>`: a per-role lock and daily cap, fills the role's prompt, gives the agent a
-   copy of the signed-in browser profile through [Playwright MCP](https://github.com/microsoft/playwright-mcp),
-   pipes the prompt to the harness, and keeps the agent's last JSON line as the run summary. For the fixer it also
+2. **The runner**, `basset run <role>`: a per-role lock and daily cap, fills the role's prompt, pipes it to the
+   harness in the run's evidence folder, and keeps the agent's last JSON line as the run summary. For the fixer it also
    makes the git worktree before the run and pushes and opens the draft PR after it, so the agent never holds a
    push token.
 3. **The store and agent CLI**: `basset.db` (`findings`, `verdicts`, `runs`) and
    `basset finding add | list | show | set-status`, which checks each status change against the caller's role.
 4. **Review**: `basset review` to approve or reject confirmed findings, `basset stats` for precision and duplicate
-   rate, `basset login` to sign the browser profile in once (SSO included).
+   rate.
 
 ## Quick start (demo app)
 
-Needs Bun 1.4+, Node (for `npx`), and a signed-in harness CLI (the example uses Claude Code). Full walk-through:
-[docs/quickstart.md](docs/quickstart.md).
+Needs Bun 1.4+ and a signed-in harness CLI with a browser tool (the example uses Claude Code with
+[Playwright MCP](https://github.com/microsoft/playwright-mcp)). Full walk-through: [docs/quickstart.md](docs/quickstart.md).
 
 ```sh
 bun install
 bun run demo                                              # demo app with planted bugs on http://localhost:3100
-bun run basset -c examples/basset.yaml login              # sign in once: member@sink.test / demo-member, then close the window
+claude mcp add --scope user playwright -- npx @playwright/mcp@latest --user-data-dir ~/.cache/basset-browser
+# sign that browser in once as member@sink.test / demo-member (see the quick start)
 bun run basset -c examples/basset.yaml run hunter         # one hunter run; findings land in .basset/basset.db
 bun run basset -c examples/basset.yaml run verifier
 bun run basset -c examples/basset.yaml review             # approve or reject what the verifier confirmed
@@ -58,10 +60,9 @@ Then schedule the three `basset run` lines with cron or launchd, or keep `basset
 | --- | --- |
 | `basset run hunter\|verifier\|fixer [--mode m] [--start-url u]` | one run of a loop (cron calls this) |
 | `basset loop [roles...]` | run the loops on their schedules without cron |
-| `basset login [--url u]` | sign the browser profile in, visibly, once |
 | `basset review` | approve (optional note for the fixer) or reject (with a reason) each confirmed finding |
 | `basset stats [--json]` | counts by status, precision, duplicate rate, runs per role |
-| `basset smoke <harness> [--model m]` | one short run that checks a harness's shell, agent CLI, browser MCP and summary line |
+| `basset smoke <harness> [--model m]` | one short run that checks a harness's shell, agent CLI, browser tool and summary line |
 | `basset finding add [json] [--file f]` | file a finding (agents); an exact fingerprint match returns the existing id |
 | `basset finding list [--status s] [--recent] [--json]` | list findings |
 | `basset finding show <id> [--json]` | one finding with its status history |
@@ -71,8 +72,9 @@ Then schedule the three `basset run` lines with cron or launchd, or keep `basset
 
 ## Harnesses
 
-A harness is a command template in `basset.yaml`. The runner fills `{model}`, `{mcp_config}`, `{prompt_file}` and
-a few more, appends the role's `args` (permission and sandbox flags) and pipes the prompt on stdin. Templates for
+A harness is a command template in `basset.yaml`. The runner fills `{model}`, `{prompt_file}` and a few more,
+appends the role's `args` (permission and sandbox flags) and pipes the prompt on stdin. The harness brings its own
+tools: whatever MCP servers, plugins and settings it loads normally, including the browser and its sign-in. Templates for
 Claude Code, Codex, OpenCode and Gemini CLI are in [examples/basset.yaml](examples/basset.yaml); check a new one
 with `basset smoke <harness>`. The agent ends its reply with one line:
 `{"role":"hunter","status":"ok|refused|blocked","summary":"...","finding_ids":[1]}`.

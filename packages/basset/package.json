@@ -10,7 +10,6 @@
   "dependencies": {
     "commander": "15.1.0",
     "croner": "11.0.1",
-    "playwright": "1.65.1",
     "yaml": "2.9.1"
   }
 }

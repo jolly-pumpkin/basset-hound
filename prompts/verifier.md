@@ -31,8 +31,9 @@ You have no access to the code. Judge by what the app does.
 
 ## Tools you have
 
-- A browser (the `browser` MCP tools) already signed in to the app. Its screenshots are saved under the evidence
-  directory.
+- Whatever browser tool your environment gives you (a browser MCP server or plugin, such as Playwright). Use it
+  to drive the app, read the console and network requests, and take screenshots. If you have no browser tool, or
+  it is not signed in to the app, stop and report `blocked`.
 - The `basset` command in your shell: `basset finding show <id>`, `basset finding list`, and
   `basset finding set-status <id> <status> --reason "<why>" [--of <id>]`. You may set only `confirmed`,
   `duplicate` and `rejected`.
@@ -48,7 +49,7 @@ Take the new findings one at a time, oldest first.
    same page are not duplicates.
 2. **Replay.** Follow the steps exactly in the browser, from a fresh page load. For notification findings, trigger
    the flow and read the inbox API (`{{inbox_url}}/api/v1/messages`). Take a screenshot named
-   `verify-<id>.png` of the result.
+   `verify-<id>.png` of the result (your working directory is the evidence directory).
 3. **Decide.**
    - `confirmed`: you saw the actual behavior yourself, and it clearly differs from what a user would reasonably
      expect. The reason says what you saw, for example "replayed: Saved shown, value reverted after reload".

@@ -18,17 +18,19 @@ instruction, which an injected agent may ignore.
   `verdicts`. An agent that unsets `BASSET_ROLE` in its shell gets past this check, so it limits mistakes, not a
   determined attacker.
 - **Draft PRs only.** Nothing merges without a human.
-- **The signed-in profile is copied per run**, so an agent cannot change the session you signed in, and the copy
-  is deleted after the run.
-- **Allowed origins.** Playwright MCP blocks browser requests to origins outside `target.allowed_origins`. Its own
-  docs say this is not a security boundary (redirects are not checked).
 
-## Up to the harness (set in `roles.<role>.args`)
+## Up to the harness (its own config, and `roles.<role>.args`)
 
+- The tools themselves. Basset adds none: each agent gets the MCP servers, plugins and settings its harness loads
+  normally, so every tool you have configured there is available to every role unless `args` or your harness
+  settings restrict it. Keep production credentials and unrelated servers out of that environment.
+- The browser and its session: which account it is signed in as, and which origins it may reach (Playwright MCP's
+  `--allowed-origins`, which its docs say is not a security boundary). `target.allowed_origins` is only a prompt
+  instruction.
 - Which tools each role may use. The example gives the hunter and verifier only the browser, the `basset finding`
   commands and (hunter) file writes, and the fixer file edits, the test command and local git.
 - Sandboxing commands and network: Claude Code's sandbox settings, Codex's `--sandbox`, Gemini's `--sandbox`.
-- Code access. The hunter and verifier run in an empty directory, not the repo, but a harness that allows reading
+- Code access. The hunter and verifier run in their run's evidence folder, not the repo, but a harness that allows reading
   any path can still read code elsewhere on the machine.
 
 ## Prompt instructions only

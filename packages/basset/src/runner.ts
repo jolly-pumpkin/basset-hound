@@ -1,7 +1,7 @@
-// `basset run <role>`: lock, cap, fill the prompt, write the browser MCP config, pipe the prompt to the
-// harness on stdin, keep the last JSON line as the run summary, record it, post a webhook line.
+// `basset run <role>`: lock, cap, fill the prompt, pipe it to the harness (which brings its own tools: browser MCP,
+// plugins) on stdin, keep the last JSON line as the run summary, record it, post a webhook line.
 import { spawn } from 'node:child_process';
-import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Config, Role } from './config.ts';
 import { Store } from './db.ts';
@@ -76,26 +76,6 @@ export function acquireLock(path: string): (() => void) | null {
 
 const runIdFor = (role: string) => `${role}-${new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)}-${Math.random().toString(36).slice(2, 6)}`;
 
-/** Copies the signed-in profile for one run, so roles can run at once and agents never change the original. */
-function copyProfile(from: string, to: string): void {
-  const skip = /(^|\/)(Singleton\w*|.*Cache|Crashpad|.*\.lock|lockfile)$/;
-  if (existsSync(from)) cpSync(from, to, { recursive: true, filter: (src) => !skip.test(src) });
-  else mkdirSync(to, { recursive: true });
-}
-
-function writeMcp(cfg: Config, dir: string, profile: string, evidence: string): Record<string, string> {
-  const b = cfg.browser;
-  const cmd = [b.mcp_command, '--user-data-dir', shq(profile), '--allowed-origins', shq(cfg.target.allowed_origins.join(';')),
-    '--output-dir', shq(evidence), ...(b.headless ? ['--headless'] : []), ...(b.executable_path ? ['--executable-path', shq(b.executable_path)] : ['--browser', shq(b.channel)])].join(' ');
-  const script = join(dir, 'browser-mcp.sh');
-  writeFileSync(script, `#!/bin/sh\nexec ${cmd}\n`); chmodSync(script, 0o755);
-  const config = join(dir, 'mcp.json');
-  writeFileSync(config, JSON.stringify({ mcpServers: { browser: { command: script, args: [] } } }, null, 2));
-  const opencode = join(dir, 'opencode.json');
-  writeFileSync(opencode, JSON.stringify({ $schema: 'https://opencode.ai/config.json', mcp: { browser: { type: 'local', command: [script] } } }, null, 2));
-  return { mcp_config: config, mcp_script: script, mcp_script_toml: JSON.stringify(script), opencode_config: opencode };
-}
-
 async function postWebhook(url: string, text: string, log: (s: string) => void): Promise<void> {
   try {
     await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5000) });
@@ -145,7 +125,7 @@ export async function runRole(cfg: Config, role: Role, opts: RunOptions = {}): P
       inbox_url: cfg.target.inbox_url ?? 'none (skip notification checks)', evidence_dir: evidence,
       test_recipients: cfg.target.test_recipients.join(', ') || 'none listed: send nothing to any address',
     };
-    let cwd = runDir;
+    let cwd: string | undefined;
     if (role === 'hunter') {
       const modes = HUNTER_MODES.filter((m) => m !== 'notifications' || cfg.target.inbox_url);
       inputs.mode = opts.mode ?? modes[Math.floor(rand() * modes.length)]!;
@@ -191,23 +171,24 @@ export async function runRole(cfg: Config, role: Role, opts: RunOptions = {}): P
 
 export interface Invocation { role: string; harness: string; model: string; args: string; timeoutMinutes: number; runId: string; prompt: string; cwd?: string }
 
-/** One harness run: a fresh profile copy, the MCP config, the basset shim on PATH, the prompt on stdin. */
+/**
+ * One harness run: the basset shim on PATH, the prompt on stdin. Basset adds no tools: the agent uses the browser
+ * MCP servers and plugins its own harness environment has. It runs in its evidence directory (the fixer in its
+ * worktree), so files it saves by relative path land with the run's evidence.
+ */
 export async function invoke(cfg: Config, inv: Invocation): Promise<{ code: number | null; summary: Summary | null; logPath: string }> {
   const template = cfg.harnesses[inv.harness];
   if (!template) throw new Error(`harness "${inv.harness}" is not defined in harnesses`);
   const runDir = join(cfg.state_dir, 'runs', inv.runId);
   const evidence = join(cfg.evidence_dir, inv.runId);
   for (const d of [runDir, evidence, join(cfg.state_dir, 'bin')]) mkdirSync(d, { recursive: true });
-  const profile = join(runDir, 'profile');
-  copyProfile(cfg.browser.profile, profile);
   const promptFile = join(runDir, 'prompt.md');
   writeFileSync(promptFile, inv.prompt);
   const shim = join(cfg.state_dir, 'bin', 'basset');
   writeFileSync(shim, `#!/bin/sh\nexec ${shq(process.execPath)} ${shq(BIN)} "$@"\n`); chmodSync(shim, 0o755);
-  const cwd = inv.cwd ?? runDir;
+  const cwd = inv.cwd ?? evidence;
   const cmd = renderCommand(template, {
     model: inv.model, args: inv.args, role: inv.role, run_id: inv.runId, cwd, prompt_file: promptFile, evidence_dir: evidence,
-    ...writeMcp(cfg, runDir, profile, evidence),
   });
   const env = Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !SECRET_ENV.test(k))) as Record<string, string>;
   Object.assign(env, { BASSET_CONFIG: cfg.path ?? '', BASSET_DB: cfg.db, BASSET_ROLE: inv.role, BASSET_RUN_ID: inv.runId, PATH: `${join(cfg.state_dir, 'bin')}:${env.PATH ?? ''}` });
@@ -221,12 +202,12 @@ export async function invoke(cfg: Config, inv: Invocation): Promise<{ code: numb
 
 const SMOKE = `This is a smoke test of your tools. Do these three things, then stop:
 1. Run \`basset finding list -n 1\` in your shell.
-2. Open {{base_url}} with the browser tool and read the page title.
+2. Open {{base_url}} with your browser tool and read the page title.
 3. End your reply with exactly one line of JSON and nothing after it:
 {"role":"smoke","status":"ok","summary":"title: <the page title>; basset: <worked or the error>","finding_ids":[]}
 If a tool is missing or fails, use "status":"blocked" and say which in the summary.`;
 
-/** `basset smoke <harness>`: one short run checking the shell, the agent CLI, the browser MCP and the summary line. */
+/** `basset smoke <harness>`: one short run checking the shell, the agent CLI, the environment's browser tool and the summary line. */
 export async function smoke(cfg: Config, harness: string, model: string, args = ''): Promise<RunResult> {
   const runId = runIdFor('smoke');
   const store = new Store(cfg.db);
